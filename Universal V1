@@ -1,0 +1,1781 @@
+local Players          = game:GetService("Players")
+print("[UNIVERSAL REJOINED]")
+local RunService       = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local TweenService     = game:GetService("TweenService")
+local Lighting         = game:GetService("Lighting")
+local Workspace        = game:GetService("Workspace")
+
+local lp = Players.LocalPlayer
+
+-- re-entry: kill a previous copy, its window and any leftover blur
+do
+    local prev = getgenv().Universal
+    if prev then
+        pcall(function() prev.unload() end)
+        getgenv().Universal = nil
+    end
+    local stale = Lighting:FindFirstChild("__univ_blur")
+    if stale then pcall(function() stale:Destroy() end) end
+    local roots = {}
+    local ok, hui = pcall(function() return gethui and gethui() or nil end)
+    if ok and hui then roots[#roots + 1] = hui end
+    local pg = lp:FindFirstChild("PlayerGui")
+    if pg then roots[#roots + 1] = pg end
+    for _, root in ipairs(roots) do
+        for _, o in ipairs(root:GetChildren()) do
+            if o:IsA("ScreenGui") and (o.Name == "__univ_root" or o.Name == "\0") then pcall(function() o:Destroy() end) end
+        end
+    end
+end
+
+-- ---------------------------------------------------------------- state
+
+local state = {
+    fly = false, flySpeed = 60,
+    noclip = false,
+    aim = false, aimFov = 140, aimSmooth = 10, aimHead = true, aimTeam = true, aimFire = false,
+    invis = false,
+    speed = 16, jump = 50,
+    speedTouched = false, jumpTouched = false,
+    anti = false,
+}
+
+local conns = {}
+local function keep(c) conns[#conns + 1] = c; return c end
+local function clearConns()
+    for _, c in ipairs(conns) do pcall(function() c:Disconnect() end) end
+    table.clear(conns)
+end
+
+local alive = true
+
+local function char() return lp.Character end
+local function hum()
+    local c = char()
+    return c and c:FindFirstChildOfClass("Humanoid") or nil
+end
+local function hrp()
+    local c = char()
+    return c and (c:FindFirstChild("HumanoidRootPart") or c:FindFirstChild("UpperTorso")) or nil
+end
+
+-- ---------------------------------------------------------------- animations
+
+local EASE = Enum.EasingStyle
+local DIR = Enum.EasingDirection
+
+local function tw(obj, dur, props, style, dir)
+    if not obj then return nil end
+    local t = TweenService:Create(obj, TweenInfo.new(dur or 0.16, style or EASE.Quad, dir or DIR.Out), props)
+    t:Play()
+    return t
+end
+
+local function pulse(obj, to, dur)
+    if not obj then return end
+    tw(obj, dur or 0.09, { Scale = to }, EASE.Quad, DIR.Out)
+end
+
+-- ---------------------------------------------------------------- features
+
+local savedCollide = {}
+local savedLtm = {}
+
+local function applyStats()
+    local hu = hum()
+    if not hu then return end
+    if state.speedTouched then hu.WalkSpeed = state.speed end
+    if state.jumpTouched then
+        pcall(function() hu.UseJumpPower = true end)
+        hu.JumpPower = state.jump
+    end
+end
+
+local function setNoclip(on)
+    local c = char()
+    if not c then return end
+    for _, p in ipairs(c:GetDescendants()) do
+        if p:IsA("BasePart") then
+            if on then
+                if savedCollide[p] == nil then savedCollide[p] = p.CanCollide end
+                p.CanCollide = false
+            elseif savedCollide[p] ~= nil then
+                p.CanCollide = savedCollide[p]
+                savedCollide[p] = nil
+            end
+        end
+    end
+end
+
+local function setInvisible(on)
+    local c = char()
+    if not c then return end
+    for _, p in ipairs(c:GetDescendants()) do
+        if p:IsA("BasePart") or p:IsA("Decal") or p:IsA("Texture") then
+            if on then
+                if savedLtm[p] == nil then
+                    savedLtm[p] = p:IsA("BasePart") and p.LocalTransparencyModifier or p.Transparency
+                end
+                if p:IsA("BasePart") then
+                    p.LocalTransparencyModifier = 1
+                else
+                    p.Transparency = 1
+                end
+            elseif savedLtm[p] ~= nil then
+                if p:IsA("BasePart") then
+                    p.LocalTransparencyModifier = savedLtm[p]
+                else
+                    p.Transparency = savedLtm[p]
+                end
+                savedLtm[p] = nil
+            end
+        end
+    end
+end
+
+local function mouseWorld()
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local m = UserInputService:GetMouseLocation()
+    local ray = cam:ViewportPointToRay(m.X, m.Y)
+    local params = RaycastParams.new()
+    pcall(function() params.FilterType = Enum.RaycastFilterType.Exclude end)
+    if params.FilterType ~= Enum.RaycastFilterType.Exclude then
+        pcall(function() params.FilterType = Enum.RaycastFilterType.Blacklist end)
+    end
+    params.FilterDescendantsInstances = { lp.Character }
+    local hit = Workspace:Raycast(ray.Origin, ray.Direction * 3000, params)
+    if hit then return hit.Position end
+    return ray.Origin + ray.Direction * 200
+end
+
+local function tpTo(pos)
+    local h = hrp()
+    if not h or not pos then return false end
+    local ok = pcall(function()
+        h.AssemblyLinearVelocity = Vector3.zero
+        h.CFrame = CFrame.new(pos + Vector3.new(0, 3, 0))
+    end)
+    return ok
+end
+
+-- skin copy ---------------------------------------------------------
+-- The game does not keep a custom "skin" object: a player's look is the
+-- character itself (Shirt / Pants / BodyColors / face decal / Accessory
+-- models / MeshPart mesh+texture / humanoid scale values), so copying means
+-- cloning and re-pointing those.
+
+local function captureLook(c)
+    local look = { shirt = nil, pants = nil, colors = nil, face = nil, acc = {}, parts = {}, scales = {}, tee = nil }
+    if not c then return look end
+
+    local sh = c:FindFirstChildOfClass("Shirt")
+    if sh then look.shirt = sh.ShirtTemplate end
+    local pa = c:FindFirstChildOfClass("Pants")
+    if pa then look.pants = pa.PantsTemplate end
+    local ts = c:FindFirstChildOfClass("ShirtGraphic")
+    if ts then look.tee = ts.Graphic end
+
+    local bc = c:FindFirstChildOfClass("BodyColors")
+    if bc then
+        look.colors = {
+            head = bc.HeadColor3, torso = bc.TorsoColor3,
+            la = bc.LeftArmColor3, ra = bc.RightArmColor3,
+            ll = bc.LeftLegColor3, rl = bc.RightLegColor3,
+        }
+    end
+
+    local head = c:FindFirstChild("Head")
+    local face = head and head:FindFirstChild("face")
+    if face and face:IsA("Decal") then look.face = face.Texture end
+
+    for _, d in ipairs(c:GetChildren()) do
+        if d:IsA("Accessory") then
+            local cl = d:Clone()
+            cl.Parent = nil
+            look.acc[#look.acc + 1] = cl
+        end
+    end
+
+    for _, d in ipairs(c:GetChildren()) do
+        if d:IsA("MeshPart") and d.Name ~= "Handle" then
+            local mesh = d:FindFirstChildOfClass("SpecialMesh")
+            look.parts[d.Name] = {
+                mesh = d.MeshId, tex = d.TextureID, size = d.Size, color = d.Color,
+                smesh = mesh and mesh.MeshId or nil,
+                stex = mesh and mesh.TextureId or nil,
+                sscale = mesh and mesh.Scale or nil,
+            }
+        end
+    end
+
+    local hu = c:FindFirstChildOfClass("Humanoid")
+    if hu then
+        for _, n in ipairs(hu:GetChildren()) do
+            if n:IsA("NumberValue") and n.Name:find("Scale") then
+                look.scales[n.Name] = n.Value
+            end
+        end
+    end
+
+    return look
+end
+
+local function applyLook(c, look)
+    if not c or not look then return false end
+
+    local sh = c:FindFirstChildOfClass("Shirt")
+    if look.shirt then
+        if not sh then sh = Instance.new("Shirt"); sh.Parent = c end
+        pcall(function() sh.ShirtTemplate = look.shirt end)
+    elseif sh then
+        sh:Destroy()
+    end
+
+    local pa = c:FindFirstChildOfClass("Pants")
+    if look.pants then
+        if not pa then pa = Instance.new("Pants"); pa.Parent = c end
+        pcall(function() pa.PantsTemplate = look.pants end)
+    elseif pa then
+        pa:Destroy()
+    end
+
+    local ts = c:FindFirstChildOfClass("ShirtGraphic")
+    if look.tee then
+        if not ts then ts = Instance.new("ShirtGraphic"); ts.Parent = c end
+        pcall(function() ts.Graphic = look.tee end)
+    elseif ts then
+        ts:Destroy()
+    end
+
+    local bc = c:FindFirstChildOfClass("BodyColors")
+    if bc and look.colors then
+        pcall(function()
+            bc.HeadColor3 = look.colors.head
+            bc.TorsoColor3 = look.colors.torso
+            bc.LeftArmColor3 = look.colors.la
+            bc.RightArmColor3 = look.colors.ra
+            bc.LeftLegColor3 = look.colors.ll
+            bc.RightLegColor3 = look.colors.rl
+        end)
+    end
+
+    local head = c:FindFirstChild("Head")
+    if head and look.face then
+        local face = head:FindFirstChild("face")
+        if not face or not face:IsA("Decal") then
+            if face then face:Destroy() end
+            face = Instance.new("Decal")
+            face.Name = "face"
+            face.Face = Enum.NormalId.Front
+            face.Parent = head
+        end
+        pcall(function() face.Texture = look.face end)
+    end
+
+    -- accessories: clear then rebuild from the snapshot
+    for _, d in ipairs(c:GetChildren()) do
+        if d:IsA("Accessory") then pcall(function() d:Destroy() end) end
+    end
+    for _, a in ipairs(look.acc) do
+        local ok, cl = pcall(function() return a:Clone() end)
+        if ok and cl then
+            local h = cl:FindFirstChild("Handle")
+            if h then
+                pcall(function() h.CanCollide = false; h.Massless = true end)
+            end
+            pcall(function() cl.Parent = c end)
+        end
+    end
+
+    for name, info in pairs(look.parts) do
+        local part = c:FindFirstChild(name)
+        if part and part:IsA("MeshPart") then
+            if info.mesh and info.mesh ~= "" then
+                pcall(function() part.MeshId = info.mesh end)
+            end
+            if info.tex then
+                pcall(function() part.TextureID = info.tex end)
+            end
+            if info.size then
+                pcall(function() part.Size = info.size end)
+            end
+            if info.color then
+                pcall(function() part.Color = info.color end)
+            end
+            local sm = part:FindFirstChildOfClass("SpecialMesh")
+            if info.smesh then
+                if not sm then sm = Instance.new("SpecialMesh"); sm.Parent = part end
+                pcall(function() sm.MeshId = info.smesh end)
+                if info.stex then pcall(function() sm.TextureId = info.stex end) end
+                if info.sscale then pcall(function() sm.Scale = info.sscale end) end
+            end
+        end
+    end
+
+    local hu = c:FindFirstChildOfClass("Humanoid")
+    if hu then
+        for name, v in pairs(look.scales) do
+            local n = hu:FindFirstChild(name)
+            if n and n:IsA("NumberValue") then pcall(function() n.Value = v end) end
+        end
+    end
+
+    return true
+end
+
+local function sameLook(a, b)
+    if not a or not b then return false end
+    if a.shirt ~= b.shirt or a.pants ~= b.pants or a.face ~= b.face then return false end
+    if #a.acc ~= #b.acc then return false end
+    for name, info in pairs(a.parts) do
+        local o = b.parts[name]
+        if not o or o.tex ~= info.tex or o.mesh ~= info.mesh then return false end
+    end
+    return true
+end
+
+local skin = { target = nil, original = nil, active = false, last = nil }
+
+local function syncServerLook(player)
+    task.spawn(function()
+        pcall(function()
+            local pg = lp:FindFirstChild("PlayerGui")
+            if not pg then return end
+            
+            -- If game has catalog/morph menu (AvalogMenu or similar)
+            local avalog = pg:FindFirstChild("AvalogMenu")
+            if avalog then
+                local topControls = avalog:FindFirstChild("TopControls", true)
+                if topControls then
+                    for _, btn in ipairs(topControls:GetChildren()) do
+                        if btn:IsA("GuiButton") and firesignal then
+                            pcall(function()
+                                firesignal(btn.MouseButton1Click)
+                                firesignal(btn.Activated)
+                            end)
+                        end
+                    end
+                end
+            end
+            
+            -- Replicate through HumanoidDescription from target UserId
+            local myHu = hum()
+            if myHu and player and player.UserId then
+                pcall(function()
+                    local desc = Players:GetHumanoidDescriptionFromUserId(player.UserId)
+                    if desc then
+                        myHu:ApplyDescription(desc)
+                    end
+                end)
+            end
+        end)
+    end)
+end
+
+local function skinCopyTo(player)
+    local me = char()
+    local theirChar = player and player.Character
+    if not me or not theirChar then return false, "no character" end
+    -- a fresh copy remembers what we looked like right before it
+    if not skin.active then skin.original = captureLook(me) end
+    local look = captureLook(theirChar)
+    if not applyLook(me, look) then return false, "apply failed" end
+    skin.target = player
+    skin.active = true
+    skin.last = look
+    
+    -- Non-visual / Server replication attempt
+    syncServerLook(player)
+    
+    return true
+end
+
+local function skinRestore()
+    local me = char()
+    if not me or not skin.original then return false end
+    applyLook(me, skin.original)
+    skin.active = false
+    skin.target = nil
+    skin.last = nil
+    return true
+end
+
+-- fly ---------------------------------------------------------------
+
+local flyBV, flyBG
+
+local function flyStop()
+    if flyBV then pcall(function() flyBV:Destroy() end); flyBV = nil end
+    if flyBG then pcall(function() flyBG:Destroy() end); flyBG = nil end
+    local hu = hum()
+    if hu then pcall(function() hu.PlatformStand = false end) end
+end
+
+local function flyStart()
+    local h, hu = hrp(), hum()
+    if not h or not hu then return false end
+    flyStop()
+    pcall(function() hu.PlatformStand = true end)
+    local bv = Instance.new("BodyVelocity")
+    bv.Name = "__univ_flyv"
+    bv.MaxForce = Vector3.new(1e9, 1e9, 1e9)
+    bv.Velocity = Vector3.zero
+    bv.Parent = h
+    flyBV = bv
+    local bg = Instance.new("BodyGyro")
+    bg.Name = "__univ_flyg"
+    bg.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
+    bg.P = 4000
+    bg.D = 350
+    bg.CFrame = h.CFrame
+    bg.Parent = h
+    flyBG = bg
+    return true
+end
+
+local function setFly(on)
+    state.fly = on and true or false
+    if state.fly then
+        if not flyStart() then state.fly = false end
+    else
+        flyStop()
+    end
+    return state.fly
+end
+
+-- aim ---------------------------------------------------------------
+
+local aimCircle
+do
+    local ok, c = pcall(function()
+        local d = Drawing.new("Circle")
+        d.Thickness = 1.5
+        d.Color = Color3.fromRGB(130, 195, 255)
+        d.Transparency = 0.72
+        d.NumSides = 64
+        d.Filled = false
+        d.Visible = false
+        return d
+    end)
+    if ok then aimCircle = c end
+end
+
+local aimRadius = 0
+local lastFire = 0
+
+local function pickTarget()
+    local cam = Workspace.CurrentCamera
+    if not cam then return nil end
+    local center = cam.ViewportSize / 2
+    local best, bestDist = nil, math.huge
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= lp then
+            local c = plr.Character
+            local hu = c and c:FindFirstChildOfClass("Humanoid")
+            local teamOk = (not state.aimTeam) or plr.Team == nil or plr.Team ~= lp.Team
+            if hu and hu.Health > 0 and teamOk then
+                local part = c:FindFirstChild(state.aimHead and "Head" or "HumanoidRootPart")
+                    or c:FindFirstChild("HumanoidRootPart")
+                if part then
+                    local sp, onScreen = cam:WorldToViewportPoint(part.Position)
+                    if onScreen and sp.Z > 0 then
+                        local d = (Vector2.new(sp.X, sp.Y) - center).Magnitude
+                        if d <= state.aimFov and d < bestDist then
+                            best, bestDist = part, d
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best
+end
+
+local function updateFly(dt, cam)
+    local h, hu = hrp(), hum()
+    if not h or not hu then return end
+    if not flyBV or flyBV.Parent ~= h then
+        if not flyStart() then return end
+    end
+    local cf = (cam or Workspace.CurrentCamera).CFrame
+    local dir = Vector3.zero
+    if UserInputService:IsKeyDown(Enum.KeyCode.W) then dir += cf.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.S) then dir -= cf.LookVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.D) then dir += cf.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.A) then dir -= cf.RightVector end
+    if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
+    if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
+    if dir.Magnitude > 0 then dir = dir.Unit end
+    flyBV.Velocity = dir * state.flySpeed
+    if flyBG and flyBG.Parent == h then
+        flyBG.CFrame = CFrame.lookAt(h.Position, h.Position + cf.LookVector, Vector3.yAxis)
+    end
+end
+
+local function updateAim(dt, cam)
+    if not aimCircle then return end
+    local target = nil
+    if state.aim and cam then target = pickTarget() end
+
+    local goal = (state.aim and state.aimFov) or 0
+    aimRadius += (goal - aimRadius) * math.min(1, (dt or 0.016) * 14)
+
+    aimCircle.Position = cam and (cam.ViewportSize / 2) or aimCircle.Position
+    aimCircle.Radius = math.max(1, aimRadius)
+    aimCircle.Color = target and Color3.fromRGB(126, 236, 172) or Color3.fromRGB(130, 195, 255)
+    aimCircle.Transparency = state.aim and 0.68 or 0.85
+    aimCircle.Visible = aimRadius > 2
+
+    if target and cam then
+        local want = CFrame.lookAt(cam.CFrame.Position, target.Position)
+        local a = math.clamp(state.aimSmooth / 20, 0.04, 1)
+        cam.CFrame = cam.CFrame:Lerp(want, a)
+        if state.aimFire and os.clock() - lastFire > 0.09 then
+            lastFire = os.clock()
+            pcall(function()
+                game:GetService("VirtualUser"):ClickButton1(cam.ViewportSize / 2)
+            end)
+        end
+    end
+end
+
+local loopErrors = 0
+
+keep(RunService.RenderStepped:Connect(function(dt)
+    local cam = Workspace.CurrentCamera
+    local ok, err = pcall(function()
+        if state.fly then updateFly(dt, cam) end
+        updateAim(dt, cam)
+    end)
+    if not ok and loopErrors < 3 then
+        loopErrors += 1
+        warn("[UNIVERSAL] loop error: " .. tostring(err))
+    end
+end))
+
+keep(RunService.Heartbeat:Connect(function()
+    if not state.anti then return end
+    local h = hrp()
+    if not h then return end
+    local v = h.AssemblyLinearVelocity
+    if v.Magnitude > 120 then
+        pcall(function() h.AssemblyLinearVelocity = v.Unit * 120 end)
+    end
+    pcall(function() h.AssemblyAngularVelocity = Vector3.zero end)
+end))
+
+-- noclip maintenance (parts can be re-added by the game)
+keep(task.spawn(function()
+    while alive do
+        task.wait(0.35)
+        if state.noclip then pcall(function() setNoclip(true) end) end
+    end
+end))
+
+-- skin maintenance: the game may respawn us or re-apply the avatar look
+keep(task.spawn(function()
+    local tick = 0
+    while alive do
+        task.wait(0.7)
+        if skin.active and skin.last then
+            tick += 1
+            local theirChar = skin.target and skin.target.Character
+            if theirChar and theirChar:FindFirstChildOfClass("Humanoid") and tick % 3 == 0 then
+                local fresh = captureLook(theirChar)
+                if not sameLook(fresh, skin.last) then
+                    skin.last = fresh
+                end
+            end
+            local me = char()
+            if me and me:FindFirstChildOfClass("Humanoid") then
+                local now = captureLook(me)
+                if not sameLook(now, skin.last) then
+                    pcall(function() applyLook(me, skin.last) end)
+                end
+            end
+        end
+    end
+end))
+
+keep(lp.CharacterAdded:Connect(function(c)
+    local h = c:WaitForChild("Humanoid", 8)
+    if not h then return end
+    task.wait(0.4)
+    savedCollide = {}
+    savedLtm = {}
+    applyStats()
+    if state.noclip then setNoclip(true) end
+    if state.invis then setInvisible(true) end
+    if state.fly then flyStart() end
+    if skin.active and skin.last then
+        task.wait(0.5)
+        pcall(function() applyLook(c, skin.last) end)
+    end
+end))
+
+-- ---------------------------------------------------------------- UI
+
+local parentGui
+do
+    local ok, hui = pcall(function() return gethui and gethui() or nil end)
+    if ok and hui then
+        parentGui = hui
+    else
+        parentGui = lp:FindFirstChild("PlayerGui") or lp:WaitForChild("PlayerGui", 5)
+    end
+end
+
+local COL = {
+    bg      = Color3.fromRGB(11, 13, 19),
+    text    = Color3.fromRGB(236, 241, 255),
+    mute    = Color3.fromRGB(146, 156, 182),
+    accent  = Color3.fromRGB(130, 195, 255),
+    accent2 = Color3.fromRGB(180, 150, 255),
+    good    = Color3.fromRGB(126, 236, 172),
+    track   = Color3.fromRGB(31, 35, 47),
+    line    = Color3.fromRGB(255, 255, 255),
+}
+
+local W, H = 438, 344
+
+local function new(class, props, parent)
+    local o = Instance.new(class)
+    for k, v in pairs(props) do o[k] = v end
+    if parent then o.Parent = parent end
+    return o
+end
+
+local gui = new("ScreenGui", {
+    Name = "__univ_root",
+    ResetOnSpawn = false,
+    IgnoreGuiInset = true,
+    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
+    DisplayOrder = 2147483647,
+})
+
+local okGroup, group = pcall(function() return Instance.new("CanvasGroup") end)
+
+local main = new(okGroup and "CanvasGroup" or "Frame", {
+    Name = "Window",
+    Size = UDim2.fromOffset(W, H),
+    Position = UDim2.new(0.5, -W / 2, 0.5, -H / 2),
+    BackgroundColor3 = COL.bg,
+    BackgroundTransparency = 0.14,
+    BorderSizePixel = 0,
+    ClipsDescendants = true,
+}, gui)
+if okGroup then main.GroupTransparency = 0 end
+
+local uiScale = new("UIScale", { Scale = 1 }, main)
+
+new("UICorner", { CornerRadius = UDim.new(0, 20) }, main)
+new("UIStroke", {
+    Color = COL.line, Transparency = 0.8, Thickness = 1,
+    ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+}, main)
+
+local function orb(size, pos, color, transparency)
+    local o = new("Frame", {
+        Size = UDim2.fromOffset(size, size),
+        Position = pos,
+        BackgroundColor3 = color,
+        BackgroundTransparency = transparency,
+        BorderSizePixel = 0,
+        ZIndex = 0,
+    }, main)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, o)
+    return o
+end
+orb(300, UDim2.fromOffset(-90, -170), COL.accent, 0.93)
+orb(260, UDim2.fromOffset(250, 170), COL.accent2, 0.94)
+
+new("Frame", {
+    Size = UDim2.new(1, -40, 0, 1),
+    Position = UDim2.fromOffset(20, 1),
+    BackgroundColor3 = COL.line,
+    BackgroundTransparency = 0.55,
+    BorderSizePixel = 0,
+    ZIndex = 5,
+}, main)
+
+-- header ------------------------------------------------------------
+
+local header = new("Frame", {
+    Size = UDim2.new(1, 0, 0, 50),
+    BackgroundTransparency = 1,
+    ZIndex = 4,
+}, main)
+
+local dot = new("Frame", {
+    Size = UDim2.fromOffset(7, 7),
+    Position = UDim2.fromOffset(20, 21),
+    BackgroundColor3 = COL.accent,
+    BorderSizePixel = 0,
+}, header)
+new("UICorner", { CornerRadius = UDim.new(1, 0) }, dot)
+task.spawn(function()
+    while alive do
+        tw(dot, 1.2, { BackgroundTransparency = 0.55 }, EASE.Sine, DIR.InOut)
+        task.wait(1.2)
+        tw(dot, 1.2, { BackgroundTransparency = 0 }, EASE.Sine, DIR.InOut)
+        task.wait(1.2)
+    end
+end)
+
+new("TextLabel", {
+    Size = UDim2.fromOffset(240, 18),
+    Position = UDim2.fromOffset(34, 12),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.GothamBold,
+    TextSize = 14,
+    TextColor3 = COL.text,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "UNIVERSAL",
+}, header)
+
+new("TextLabel", {
+    Size = UDim2.fromOffset(240, 14),
+    Position = UDim2.fromOffset(34, 29),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextColor3 = COL.mute,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "Vibe-Coded V2  ·  liquid glass",
+}, header)
+
+local fpsLabel = new("TextLabel", {
+    Size = UDim2.fromOffset(70, 14),
+    Position = UDim2.new(1, -178, 0, 18),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Code,
+    TextSize = 11,
+    TextColor3 = COL.mute,
+    TextXAlignment = Enum.TextXAlignment.Right,
+    Text = "FPS --",
+}, header)
+
+local function headerButton(text, xoff, cb)
+    local b = new("TextButton", {
+        Size = UDim2.fromOffset(24, 24),
+        Position = UDim2.new(1, xoff, 0, 13),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BackgroundTransparency = 0.93,
+        BorderSizePixel = 0,
+        Font = Enum.Font.GothamBold,
+        TextSize = 14,
+        TextColor3 = COL.text,
+        Text = text,
+        AutoButtonColor = false,
+    }, header)
+    new("UICorner", { CornerRadius = UDim.new(0, 8) }, b)
+    local sc = new("UIScale", { Scale = 1 }, b)
+    b.MouseEnter:Connect(function() tw(b, 0.12, { BackgroundTransparency = 0.82 }) end)
+    b.MouseLeave:Connect(function() tw(b, 0.12, { BackgroundTransparency = 0.93 }) end)
+    b.MouseButton1Down:Connect(function() pulse(sc, 0.9, 0.07) end)
+    b.MouseButton1Up:Connect(function() pulse(sc, 1, 0.12) end)
+    b.MouseButton1Click:Connect(function() pcall(cb) end)
+    return b
+end
+
+new("Frame", {
+    Size = UDim2.new(1, -32, 0, 1),
+    Position = UDim2.fromOffset(16, 50),
+    BackgroundColor3 = COL.line,
+    BackgroundTransparency = 0.9,
+    BorderSizePixel = 0,
+    ZIndex = 4,
+}, main)
+
+-- body --------------------------------------------------------------
+
+local body = new(okGroup and "CanvasGroup" or "Frame", {
+    Name = "Body",
+    Size = UDim2.new(1, 0, 1, -58),
+    Position = UDim2.fromOffset(0, 58),
+    BackgroundTransparency = 1,
+    ZIndex = 2,
+}, main)
+if okGroup then body.GroupTransparency = 0 end
+
+-- toast layer
+local toastLayer = new("Frame", {
+    Size = UDim2.fromScale(1, 1),
+    BackgroundTransparency = 1,
+    ZIndex = 30,
+}, gui)
+
+local toasts = {}
+
+local function restackToasts()
+    for i, t in ipairs(toasts) do
+        local goal = UDim2.new(1, -16, 0, 48 + (i - 1) * 40)
+        tw(t.root, 0.2, { Position = goal }, EASE.Quart)
+    end
+end
+
+local function toast(text, color)
+    if not gui or not gui.Parent then return end
+    while #toasts >= 3 do
+        local old = table.remove(toasts, 1)
+        if old and old.root then old.root:Destroy() end
+    end
+
+    local root = new("CanvasGroup", {
+        Size = UDim2.fromOffset(280, 34),
+        AnchorPoint = Vector2.new(1, 0),
+        Position = UDim2.new(1, 8, 0, 48),
+        BackgroundColor3 = COL.bg,
+        BackgroundTransparency = 0.1,
+        BorderSizePixel = 0,
+        GroupTransparency = 1,
+        ZIndex = 30,
+    }, toastLayer)
+    new("UICorner", { CornerRadius = UDim.new(0, 12) }, root)
+    new("UIStroke", { Color = COL.line, Transparency = 0.86, Thickness = 1 }, root)
+    local sc = new("UIScale", { Scale = 0.94 }, root)
+
+    local d = new("Frame", {
+        Size = UDim2.fromOffset(6, 6),
+        Position = UDim2.fromOffset(14, 14),
+        BackgroundColor3 = color or COL.accent,
+        BorderSizePixel = 0,
+    }, root)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, d)
+
+    new("TextLabel", {
+        Size = UDim2.new(1, -34, 1, 0),
+        Position = UDim2.fromOffset(28, 0),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = COL.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+    }, root)
+
+    local entry = { root = root }
+    toasts[#toasts + 1] = entry
+    restackToasts()
+    tw(root, 0.18, { GroupTransparency = 0 })
+    tw(sc, 0.22, { Scale = 1 }, EASE.Back)
+
+    task.delay(2.1, function()
+        if not root.Parent then return end
+        tw(root, 0.16, { GroupTransparency = 1 }, EASE.Quad, DIR.In)
+        tw(sc, 0.16, { Scale = 0.94 })
+        task.delay(0.18, function()
+            for i, t in ipairs(toasts) do
+                if t == entry then table.remove(toasts, i) break end
+            end
+            if root.Parent then root:Destroy() end
+            restackToasts()
+        end)
+    end)
+end
+
+-- tab rail ----------------------------------------------------------
+
+local TABS = { "Movement", "Combat", "Visual", "Skin", "Misc" }
+
+local rail = new("Frame", {
+    Size = UDim2.fromOffset(104, 276),
+    Position = UDim2.fromOffset(14, 0),
+    BackgroundTransparency = 1,
+    ZIndex = 3,
+}, body)
+
+local highlight = new("Frame", {
+    Size = UDim2.fromOffset(104, 32),
+    Position = UDim2.fromOffset(0, 0),
+    BackgroundColor3 = COL.accent,
+    BackgroundTransparency = 0.82,
+    BorderSizePixel = 0,
+    ZIndex = 1,
+}, rail)
+new("UICorner", { CornerRadius = UDim.new(0, 10) }, highlight)
+new("UIStroke", { Color = COL.accent, Transparency = 0.7, Thickness = 1 }, highlight)
+local highlightBar = new("Frame", {
+    Size = UDim2.fromOffset(3, 14),
+    Position = UDim2.new(0, 6, 0.5, -7),
+    BackgroundColor3 = COL.accent,
+    BorderSizePixel = 0,
+    ZIndex = 2,
+}, highlight)
+new("UICorner", { CornerRadius = UDim.new(0, 2) }, highlightBar)
+
+local pages = {}
+local tabButtons = {}
+local tabHooks = {}
+local activeTab = nil
+
+local dragSlider = nil
+local dragging = false
+local dragStart, startPos = nil, nil
+
+local function applyTabVisibility()
+    for n, page in pairs(pages) do
+        page.Visible = (n == activeTab)
+    end
+end
+
+local function selectTab(name)
+    if activeTab == name then return end
+    activeTab = name
+    for i, n in ipairs(TABS) do
+        if n == name then
+            tw(highlight, 0.2, { Position = UDim2.fromOffset(0, (i - 1) * 36) }, EASE.Quart)
+        end
+    end
+    for n, btn in pairs(tabButtons) do
+        local on = (n == name)
+        tw(btn, 0.18, { TextColor3 = on and COL.text or COL.mute })
+    end
+    for n, page in pairs(pages) do
+        if n == name then
+            page.Visible = true
+            if okGroup then
+                page.GroupTransparency = 1
+                tw(page, 0.16, { GroupTransparency = 0 })
+            end
+        else
+            page.Visible = false
+        end
+    end
+    if tabHooks[name] then pcall(tabHooks[name]) end
+end
+
+for i, name in ipairs(TABS) do
+    local btn = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 32),
+        Position = UDim2.fromOffset(0, (i - 1) * 36),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = COL.mute,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = "   " .. name,
+        AutoButtonColor = false,
+        ZIndex = 3,
+    }, rail)
+    btn.MouseButton1Click:Connect(function() selectTab(name) end)
+    tabButtons[name] = btn
+
+    local page = new(okGroup and "CanvasGroup" or "Frame", {
+        Name = name,
+        Size = UDim2.fromOffset(304, 258),
+        Position = UDim2.fromOffset(126, 0),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        Visible = false,
+        ZIndex = 3,
+    }, body)
+    if okGroup then page.GroupTransparency = 0 end
+
+    local scroll = new("ScrollingFrame", {
+        Name = "Scroll",
+        Size = UDim2.fromScale(1, 1),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 2,
+        ScrollBarImageColor3 = COL.accent,
+        ScrollBarImageTransparency = 0.4,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+        ZIndex = 3,
+    }, page)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 4),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, scroll)
+    new("UIPadding", {
+        PaddingTop = UDim.new(0, 2),
+        PaddingRight = UDim.new(0, 6),
+    }, scroll)
+
+    pages[name] = page
+end
+
+-- widgets -----------------------------------------------------------
+
+local order = 0
+local function nextOrder() order = order + 1; return order end
+
+-- lets a hotkey change a toggle's look without pretending the user clicked it
+local toggleViews = {}
+
+local function rowFrame(parent, height, ord)
+    return new("Frame", {
+        Size = UDim2.new(1, 0, 0, height),
+        BackgroundTransparency = 1,
+        LayoutOrder = ord,
+    }, parent)
+end
+
+local function addToggle(parent, text, initial, ord, cb, key)
+    local row = rowFrame(parent, 34, ord)
+
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(1, -54, 0, 20),
+        Position = UDim2.fromOffset(0, 7),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = initial and COL.text or COL.mute,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+    }, row)
+
+    local pill = new("Frame", {
+        Size = UDim2.fromOffset(38, 20),
+        Position = UDim2.new(1, -38, 0, 6),
+        BackgroundColor3 = initial and COL.accent or COL.track,
+        BorderSizePixel = 0,
+        ClipsDescendants = false,
+    }, row)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, pill)
+    local pillStroke = new("UIStroke", {
+        Color = COL.line, Transparency = 0.88, Thickness = 1,
+        ApplyStrokeMode = Enum.ApplyStrokeMode.Border,
+    }, pill)
+
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(15, 15),
+        Position = initial and UDim2.fromOffset(20, 2) or UDim2.fromOffset(3, 2),
+        BackgroundColor3 = Color3.fromRGB(238, 243, 255),
+        BorderSizePixel = 0,
+    }, pill)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+    local knobScale = new("UIScale", { Scale = 1 }, knob)
+
+    local on = initial and true or false
+
+    local function paint(animate)
+        local pos = on and UDim2.fromOffset(20, 2) or UDim2.fromOffset(3, 2)
+        local col = on and COL.accent or COL.track
+        if animate then
+            tw(knob, 0.18, { Position = pos }, EASE.Quart)
+            tw(pill, 0.18, { BackgroundColor3 = col })
+            tw(lbl, 0.16, { TextColor3 = on and COL.text or COL.mute })
+            tw(pillStroke, 0.22, { Transparency = on and 0.55 or 0.88 })
+        else
+            knob.Position = pos
+            pill.BackgroundColor3 = col
+            lbl.TextColor3 = on and COL.text or COL.mute
+            pillStroke.Transparency = on and 0.55 or 0.88
+        end
+    end
+
+    local hit = new("TextButton", {
+        Size = UDim2.new(1, 0, 1, 0),
+        BackgroundTransparency = 1,
+        Text = "",
+        AutoButtonColor = false,
+    }, row)
+    if key then
+        toggleViews[key] = function(v)
+            on = v and true or false
+            paint(true)
+        end
+    end
+
+    hit.MouseButton1Click:Connect(function()
+        on = not on
+        paint(true)
+        pulse(knobScale, 1.35, 0.08)
+        task.delay(0.09, function() pulse(knobScale, 1, 0.14) end)
+        pcall(cb, on)
+    end)
+
+    return row
+end
+
+local function addSlider(parent, text, min, max, value, ord, cb)
+    local row = rowFrame(parent, 46, ord)
+
+    local lbl = new("TextLabel", {
+        Size = UDim2.new(1, -60, 0, 16),
+        Position = UDim2.fromOffset(0, 2),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = COL.text,
+        TextXAlignment = Enum.TextXAlignment.Left,
+        Text = text,
+    }, row)
+
+    local shown = new("TextLabel", {
+        Size = UDim2.fromOffset(56, 16),
+        Position = UDim2.new(1, -56, 0, 2),
+        BackgroundTransparency = 1,
+        Font = Enum.Font.Code,
+        TextSize = 12,
+        TextColor3 = COL.accent,
+        TextXAlignment = Enum.TextXAlignment.Right,
+        Text = tostring(value),
+    }, row)
+
+    local track = new("Frame", {
+        Size = UDim2.new(1, -8, 0, 5),
+        Position = UDim2.fromOffset(4, 32),
+        BackgroundColor3 = COL.track,
+        BorderSizePixel = 0,
+    }, row)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, track)
+
+    local fill = new("Frame", {
+        Size = UDim2.new((value - min) / math.max(1, (max - min)), 0, 1, 0),
+        BackgroundColor3 = COL.accent,
+        BorderSizePixel = 0,
+    }, track)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, fill)
+
+    local knob = new("Frame", {
+        Size = UDim2.fromOffset(11, 11),
+        AnchorPoint = Vector2.new(0.5, 0.5),
+        Position = UDim2.new((value - min) / math.max(1, (max - min)), 0, 0.5, 0),
+        BackgroundColor3 = Color3.fromRGB(240, 245, 255),
+        BorderSizePixel = 0,
+        ZIndex = 4,
+    }, track)
+    new("UICorner", { CornerRadius = UDim.new(1, 0) }, knob)
+    local knobScale = new("UIScale", { Scale = 1 }, knob)
+
+    local cur = value
+    local function apply(v, animate)
+        cur = v
+        local a = (v - min) / math.max(1, (max - min))
+        if animate then
+            tw(fill, 0.08, { Size = UDim2.new(a, 0, 1, 0) })
+            tw(knob, 0.08, { Position = UDim2.new(a, 0, 0.5, 0) })
+        else
+            fill.Size = UDim2.new(a, 0, 1, 0)
+            knob.Position = UDim2.new(a, 0, 0.5, 0)
+        end
+        shown.Text = tostring(v)
+        pcall(cb, v)
+    end
+
+    local function setFromX(x)
+        local rel = math.clamp((x - track.AbsolutePosition.X) / math.max(1, track.AbsoluteSize.X), 0, 1)
+        local v = math.floor(min + (max - min) * rel + 0.5)
+        if v ~= cur then apply(v, false) end
+    end
+
+    local hit = new("TextButton", {
+        Size = UDim2.new(1, 0, 0, 22),
+        Position = UDim2.fromOffset(0, 20),
+        BackgroundTransparency = 1,
+        Text = "",
+        AutoButtonColor = false,
+    }, row)
+    hit.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+            or input.UserInputType == Enum.UserInputType.Touch then
+            dragSlider = { set = setFromX }
+            pulse(knobScale, 1.5, 0.1)
+            setFromX(input.Position.X)
+        end
+    end)
+
+    return row
+end
+
+local function addButton(parent, text, ord, cb)
+    local row = rowFrame(parent, 34, ord)
+    local b = new("TextButton", {
+        Size = UDim2.new(1, -4, 0, 28),
+        Position = UDim2.fromOffset(0, 2),
+        BackgroundColor3 = Color3.fromRGB(255, 255, 255),
+        BackgroundTransparency = 0.94,
+        BorderSizePixel = 0,
+        Font = Enum.Font.Gotham,
+        TextSize = 12,
+        TextColor3 = COL.text,
+        Text = text,
+        AutoButtonColor = false,
+    }, row)
+    new("UICorner", { CornerRadius = UDim.new(0, 9) }, b)
+    new("UIStroke", { Color = COL.line, Transparency = 0.9, Thickness = 1 }, b)
+    local sc = new("UIScale", { Scale = 1 }, b)
+    b.MouseEnter:Connect(function() tw(b, 0.12, { BackgroundTransparency = 0.86 }) end)
+    b.MouseLeave:Connect(function() tw(b, 0.12, { BackgroundTransparency = 0.94 }) end)
+    b.MouseButton1Down:Connect(function() pulse(sc, 0.97, 0.07) end)
+    b.MouseButton1Up:Connect(function() pulse(sc, 1, 0.12) end)
+    b.MouseButton1Click:Connect(function() pcall(cb) end)
+    return row
+end
+
+-- player list for the Skin tab --------------------------------------
+
+local skinList = { rows = {}, selected = nil, key = nil, scroll = nil }
+
+local function skinRowDistance(plr)
+    local me, them = hrp(), plr.Character and (plr.Character:FindFirstChild("HumanoidRootPart")
+        or plr.Character:FindFirstChild("UpperTorso"))
+    if me and them then
+        return math.floor((me.Position - them.Position).Magnitude + 0.5)
+    end
+    return nil
+end
+
+local function skinPaintRow(entry, on, animate)
+    local bg = on and 0.84 or 1
+    local txt = on and COL.text or COL.mute
+    if animate then
+        tw(entry.row, 0.16, { BackgroundTransparency = bg })
+        tw(entry.name, 0.16, { TextColor3 = txt })
+    else
+        entry.row.BackgroundTransparency = bg
+        entry.name.TextColor3 = txt
+    end
+end
+
+local function skinSelect(plr, entry)
+    if skinList.selected == plr then plr = nil end
+    skinList.selected = plr
+    for p2, e in pairs(skinList.rows) do
+        skinPaintRow(e, p2 == plr, true)
+    end
+end
+
+local function refreshSkinList()
+    local scroll = skinList.scroll
+    if not scroll or not scroll.Parent then return end
+
+    local list = {}
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local c = plr.Character
+        if plr ~= lp and c and c:FindFirstChildOfClass("Humanoid") then
+            list[#list + 1] = plr
+        end
+    end
+    table.sort(list, function(a, b) return a.Name:lower() < b.Name:lower() end)
+
+    local names = {}
+    for i, plr in ipairs(list) do names[i] = plr.Name end
+    local key = table.concat(names, ",")
+
+    if key ~= skinList.key then
+        skinList.key = key
+        for _, child in ipairs(scroll:GetChildren()) do
+            if child:IsA("TextButton") or child:IsA("TextLabel") then child:Destroy() end
+        end
+        skinList.rows = {}
+        if skinList.selected and not skinList.selected.Parent then skinList.selected = nil end
+        if skinList.selected and not table.find(list, skinList.selected) then skinList.selected = nil end
+
+        if #list == 0 then
+            local empty = new("TextLabel", {
+                Size = UDim2.new(1, 0, 0, 60),
+                BackgroundTransparency = 1,
+                Font = Enum.Font.Gotham,
+                TextSize = 11,
+                TextColor3 = COL.mute,
+                TextWrapped = true,
+                Text = "no other players nearby",
+            }, scroll)
+            empty.TextTransparency = 1
+            tw(empty, 0.25, { TextTransparency = 0.25 })
+        end
+
+        for i, plr in ipairs(list) do
+            local row = new("TextButton", {
+                Name = "Row",
+                Size = UDim2.new(1, 0, 0, 28),
+                BackgroundColor3 = COL.accent,
+                BackgroundTransparency = 1,
+                BorderSizePixel = 0,
+                Text = "",
+                AutoButtonColor = false,
+                LayoutOrder = i,
+            }, scroll)
+            new("UICorner", { CornerRadius = UDim.new(0, 8) }, row)
+
+            local nameLbl = new("TextLabel", {
+                Size = UDim2.new(1, -66, 1, 0),
+                Position = UDim2.fromOffset(10, 0),
+                BackgroundTransparency = 1,
+                Font = Enum.Font.Gotham,
+                TextSize = 12,
+                TextColor3 = COL.mute,
+                TextXAlignment = Enum.TextXAlignment.Left,
+                TextTruncate = Enum.TextTruncate.AtEnd,
+                Text = plr.Name,
+            }, row)
+
+            local distLbl = new("TextLabel", {
+                Size = UDim2.new(0, 56, 1, 0),
+                Position = UDim2.new(1, -60, 0, 0),
+                BackgroundTransparency = 1,
+                Font = Enum.Font.Code,
+                TextSize = 11,
+                TextColor3 = COL.mute,
+                TextXAlignment = Enum.TextXAlignment.Right,
+                Text = "",
+            }, row)
+
+            local entry = { row = row, name = nameLbl, dist = distLbl }
+            skinList.rows[plr] = entry
+
+            row.MouseEnter:Connect(function()
+                if skinList.selected ~= plr then tw(row, 0.12, { BackgroundTransparency = 0.92 }) end
+            end)
+            row.MouseLeave:Connect(function()
+                if skinList.selected ~= plr then tw(row, 0.12, { BackgroundTransparency = 1 }) end
+            end)
+            row.MouseButton1Click:Connect(function()
+                skinSelect(plr, entry)
+            end)
+
+            nameLbl.TextTransparency = 1
+            tw(nameLbl, 0.22, { TextTransparency = 0 })
+            skinPaintRow(entry, skinList.selected == plr, false)
+        end
+    end
+
+    for plr, entry in pairs(skinList.rows) do
+        if entry.row.Parent then
+            local d = skinRowDistance(plr)
+            entry.dist.Text = d and (d .. " m") or "--"
+            skinPaintRow(entry, skinList.selected == plr, false)
+        end
+    end
+end
+
+local function addPlayerList(parent, height, ord)
+    local box = new("Frame", {
+        Size = UDim2.new(1, -4, 0, height),
+        BackgroundColor3 = COL.bg,
+        BackgroundTransparency = 0.82,
+        BorderSizePixel = 0,
+        LayoutOrder = ord,
+    }, parent)
+    new("UICorner", { CornerRadius = UDim.new(0, 10) }, box)
+    new("UIStroke", { Color = COL.line, Transparency = 0.92, Thickness = 1 }, box)
+
+    local scroll = new("ScrollingFrame", {
+        Name = "List",
+        Size = UDim2.new(1, -8, 1, -8),
+        Position = UDim2.fromOffset(4, 4),
+        BackgroundTransparency = 1,
+        BorderSizePixel = 0,
+        ScrollBarThickness = 2,
+        ScrollBarImageColor3 = COL.accent,
+        ScrollBarImageTransparency = 0.5,
+        CanvasSize = UDim2.new(),
+        AutomaticCanvasSize = Enum.AutomaticSize.Y,
+        ScrollingDirection = Enum.ScrollingDirection.Y,
+    }, box)
+    new("UIListLayout", {
+        Padding = UDim.new(0, 2),
+        SortOrder = Enum.SortOrder.LayoutOrder,
+    }, scroll)
+
+    skinList.scroll = scroll
+    return box
+end
+
+-- pages content -----------------------------------------------------
+
+local function p(name)
+    local page = pages[name]
+    return page and page:FindFirstChild("Scroll")
+end
+addToggle(p("Movement"), "Fly", false, nextOrder(), function(on)
+    setFly(on)
+    toast(on and "fly on  ·  WASD + Space / LeftCtrl" or "fly off", on and COL.good or COL.mute)
+end, "fly")
+addSlider(p("Movement"), "Fly speed", 10, 300, 60, nextOrder(), function(v)
+    state.flySpeed = v
+end)
+addToggle(p("Movement"), "Noclip", false, nextOrder(), function(on)
+    state.noclip = on
+    setNoclip(on)
+    toast(on and "noclip on" or "noclip off", on and COL.good or COL.mute)
+end)
+addSlider(p("Movement"), "Walk speed", 16, 250, 16, nextOrder(), function(v)
+    state.speed = v
+    state.speedTouched = true
+    applyStats()
+end)
+addSlider(p("Movement"), "Jump power", 50, 400, 50, nextOrder(), function(v)
+    state.jump = v
+    state.jumpTouched = true
+    applyStats()
+end)
+
+addToggle(p("Combat"), "Aimbot", false, nextOrder(), function(on)
+    state.aim = on
+    toast(on and "aimbot on" or "aimbot off", on and COL.good or COL.mute)
+end)
+addSlider(p("Combat"), "FOV", 30, 400, 140, nextOrder(), function(v)
+    state.aimFov = v
+end)
+addSlider(p("Combat"), "Smooth", 1, 20, 10, nextOrder(), function(v)
+    state.aimSmooth = v
+end)
+addToggle(p("Combat"), "Head only", true, nextOrder(), function(on)
+    state.aimHead = on
+end)
+addToggle(p("Combat"), "Team check", true, nextOrder(), function(on)
+    state.aimTeam = on
+end)
+addToggle(p("Combat"), "Auto fire", false, nextOrder(), function(on)
+    state.aimFire = on
+    toast(on and "auto fire on" or "auto fire off", on and COL.good or COL.mute)
+end)
+
+addToggle(p("Visual"), "Invisible (local)", false, nextOrder(), function(on)
+    state.invis = on
+    setInvisible(on)
+    toast(on and "invisible locally" or "visible again", on and COL.good or COL.mute)
+end)
+addButton(p("Visual"), "Refresh invisible", nextOrder(), function()
+    if state.invis then setInvisible(true) end
+    toast("transparency refreshed")
+end)
+
+local skinPageEl = p("Skin")
+addPlayerList(skinPageEl, 152, nextOrder())
+addButton(skinPageEl, "COPY selected skin", nextOrder(), function()
+    local plr = skinList.selected
+    if not plr or not plr.Parent then
+        toast("pick a player first", COL.mute)
+        return
+    end
+    local ok, err = skinCopyTo(plr)
+    if ok then
+        toast("skin copied  ·  " .. plr.Name, COL.good)
+    else
+        toast("copy failed  ·  " .. tostring(err), COL.mute)
+    end
+end)
+addButton(skinPageEl, "Restore my look", nextOrder(), function()
+    if skinRestore() then
+        toast("own look restored", COL.good)
+    else
+        toast("nothing to restore", COL.mute)
+    end
+end)
+addButton(skinPageEl, "Refresh list", nextOrder(), function()
+    skinList.key = nil
+    refreshSkinList()
+    toast("player list refreshed")
+end)
+
+-- keep the list live while the tab is in front
+keep(task.spawn(function()
+    while alive do
+        task.wait(1.5)
+        if activeTab == "Skin" and gui and gui.Enabled then
+            pcall(refreshSkinList)
+        end
+    end
+end))
+
+-- live follow: if the copied player changes clothes, we follow along
+tabHooks.Skin = function()
+    refreshSkinList()
+end
+
+addButton(p("Misc"), "TP to cursor   [T]", nextOrder(), function()
+    local pos = mouseWorld()
+    if pos and tpTo(pos) then
+        toast("teleported")
+    else
+        toast("teleport failed", COL.mute)
+    end
+end)
+addButton(p("Misc"), "Give TP Tool", nextOrder(), function()
+    local c = char()
+    local bp = lp:FindFirstChildOfClass("Backpack")
+    if not c or not bp then
+        toast("no backpack", COL.mute)
+        return
+    end
+    for _, t in ipairs(bp:GetChildren()) do
+        if t:IsA("Tool") and t.Name == "TP Tool" then t:Destroy() end
+    end
+    local tool = Instance.new("Tool")
+    tool.Name = "TP Tool"
+    tool.RequiresHandle = false
+    tool.CanBeDropped = false
+    tool.Activated:Connect(function()
+        local pos = mouseWorld()
+        if pos then tpTo(pos) end
+    end)
+    tool.Parent = bp
+    toast("TP Tool added to backpack")
+end)
+addToggle(p("Misc"), "Anti-fling", false, nextOrder(), function(on)
+    state.anti = on
+    toast(on and "anti-fling on" or "anti-fling off", on and COL.good or COL.mute)
+end)
+
+local unloadButtonRow = addButton(p("Misc"), "Unload script", nextOrder(), function() end)
+
+-- footer ------------------------------------------------------------
+
+new("Frame", {
+    Size = UDim2.new(1, -32, 0, 1),
+    Position = UDim2.new(0, 16, 1, -22),
+    BackgroundColor3 = COL.line,
+    BackgroundTransparency = 0.92,
+    BorderSizePixel = 0,
+    ZIndex = 4,
+}, body)
+
+new("TextLabel", {
+    Size = UDim2.new(1, -32, 0, 14),
+    Position = UDim2.new(0, 16, 1, -19),
+    BackgroundTransparency = 1,
+    Font = Enum.Font.Gotham,
+    TextSize = 10,
+    TextColor3 = COL.mute,
+    TextXAlignment = Enum.TextXAlignment.Left,
+    Text = "L menu    F fly    T teleport    everything is client-side",
+    ZIndex = 4,
+}, body)
+
+-- window behaviour --------------------------------------------------
+
+local collapsed = false
+local openState = true
+
+local function setCollapsed(v)
+    if collapsed == v then return end
+    collapsed = v
+    if collapsed then
+        if okGroup then tw(body, 0.14, { GroupTransparency = 1 }, EASE.Quad, DIR.In) end
+        tw(main, 0.22, { Size = UDim2.fromOffset(W, 51) }, EASE.Quart)
+        tw(uiScale, 0.22, { Scale = 1 })
+    else
+        applyTabVisibility()
+        tw(main, 0.24, { Size = UDim2.fromOffset(W, H) }, EASE.Back)
+        if okGroup then tw(body, 0.2, { GroupTransparency = 0 }) end
+    end
+end
+
+local function setOpen(open, instant)
+    openState = open
+    if open then
+        gui.Enabled = true
+        if instant then
+            if okGroup then main.GroupTransparency = 0 end
+            uiScale.Scale = 1
+        else
+            if okGroup then
+                main.GroupTransparency = 1
+                tw(main, 0.18, { GroupTransparency = 0 })
+            end
+            uiScale.Scale = 0.93
+            tw(uiScale, 0.24, { Scale = 1 }, EASE.Back)
+        end
+    else
+        dragSlider = nil
+        dragging = false
+        if instant then
+            gui.Enabled = false
+        else
+            if okGroup then tw(main, 0.13, { GroupTransparency = 1 }, EASE.Quad, DIR.In) end
+            tw(uiScale, 0.13, { Scale = 0.95 }, EASE.Quad, DIR.In)
+            task.delay(0.15, function()
+                if gui and gui.Parent and not openState then gui.Enabled = false end
+            end)
+        end
+    end
+end
+
+local function toggleOpen()
+    setOpen(not openState)
+end
+
+headerButton("–", -62, function() setCollapsed(not collapsed) end)
+headerButton("×", -32, function() setOpen(false) end)
+
+-- dragging ----------------------------------------------------------
+
+header.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.AbsolutePosition
+        uiScale.Scale = 1
+    end
+end)
+keep(UserInputService.InputChanged:Connect(function(input)
+    if dragSlider and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+        dragSlider.set(input.Position.X)
+    end
+    if dragging and input.UserInputType == Enum.UserInputType.MouseMovement then
+        local vp = Workspace.CurrentCamera and Workspace.CurrentCamera.ViewportSize or Vector2.new(1920, 1080)
+        local size = main.AbsoluteSize
+        local cur = main.Position
+        local x = math.clamp(cur.X.Offset + input.Delta.X, 0, math.max(0, vp.X - size.X))
+        local y = math.clamp(cur.Y.Offset + input.Delta.Y, 0, math.max(0, vp.Y - size.Y))
+        main.Position = UDim2.fromOffset(x, y)
+    end
+end))
+keep(UserInputService.InputEnded:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = false
+        dragSlider = nil
+    end
+end))
+
+-- keybinds ----------------------------------------------------------
+
+keep(UserInputService.InputBegan:Connect(function(input, processed)
+    if processed then return end
+    local k = input.KeyCode
+    if k == Enum.KeyCode.L or k == Enum.KeyCode.RightShift then
+        toggleOpen()
+    elseif k == Enum.KeyCode.F then
+        local on = setFly(not state.fly)
+        if toggleViews.fly then toggleViews.fly(on) end
+        toast(on and "fly on  ·  WASD + Space / LeftCtrl" or "fly off", on and COL.good or COL.mute)
+    elseif k == Enum.KeyCode.T then
+        if UserInputService:IsKeyDown(Enum.KeyCode.RightControl) then
+            local bp = lp:FindFirstChildOfClass("Backpack")
+            if bp then
+                for _, t in ipairs(bp:GetChildren()) do
+                    if t:IsA("Tool") and t.Name == "TP Tool" then t:Destroy() end
+                end
+                local tool = Instance.new("Tool")
+                tool.Name = "TP Tool"
+                tool.RequiresHandle = false
+                tool.CanBeDropped = false
+                tool.Activated:Connect(function()
+                    local pos = mouseWorld()
+                    if pos then tpTo(pos) end
+                end)
+                tool.Parent = bp
+                toast("TP Tool added to backpack")
+            end
+        else
+            local pos = mouseWorld()
+            if pos and tpTo(pos) then toast("teleported") end
+        end
+    end
+end))
+
+-- fps ---------------------------------------------------------------
+
+do
+    local frames, acc = 0, 0
+    keep(RunService.RenderStepped:Connect(function(dt)
+        frames += 1
+        acc += dt
+        if acc >= 0.5 then
+            fpsLabel.Text = "FPS " .. tostring(math.floor(frames / acc + 0.5))
+            frames, acc = 0, 0
+        end
+    end))
+end
+
+-- unload ------------------------------------------------------------
+
+local function unload()
+    pcall(function() skinRestore() end)
+    setFly(false)
+    state.noclip = false
+    setNoclip(false)
+    state.invis = false
+    setInvisible(false)
+    state.aim = false
+    state.anti = false
+    alive = false
+
+    local hu = hum()
+    if hu then
+        if state.speedTouched then pcall(function() hu.WalkSpeed = 16 end) end
+        if state.jumpTouched then pcall(function() hu.JumpPower = 50 end) end
+    end
+
+    if aimCircle then pcall(function() aimCircle:Remove() end); aimCircle = nil end
+    clearConns()
+
+    local g = gui
+    gui = nil
+    if main and main.Parent then
+        pcall(function()
+            if okGroup then tw(main, 0.15, { GroupTransparency = 1 }, EASE.Quad, DIR.In) end
+        end)
+    end
+    task.delay(0.2, function()
+        if g then pcall(function() g:Destroy() end) end
+    end)
+    getgenv().Universal = nil
+end
+
+unloadButtonRow:FindFirstChildOfClass("TextButton").MouseButton1Click:Connect(unload)
+getgenv().Universal = {
+    state = state,
+    setFly = setFly,
+    setNoclip = function(on)
+        state.noclip = on and true or false
+        setNoclip(state.noclip)
+        return state.noclip
+    end,
+    setInvisible = function(on)
+        state.invis = on and true or false
+        setInvisible(state.invis)
+        return state.invis
+    end,
+    stats = function(spd, jmp)
+        if spd then state.speed = spd; state.speedTouched = true end
+        if jmp then state.jump = jmp; state.jumpTouched = true end
+        applyStats()
+    end,
+    tpCursor = function()
+        local pos = mouseWorld()
+        if pos then return tpTo(pos) end
+        return false
+    end,
+    tpTo = tpTo,
+    toast = toast,
+    setOpen = setOpen,
+    unload = unload,
+    gui = function() return gui end,
+    listSkinPlayers = function()
+        local out = {}
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= lp and plr.Character then out[#out + 1] = plr.Name end
+        end
+        return out
+    end,
+    copySkin = function(who)
+        local plr = who
+        if type(who) == "string" then
+            plr = Players:FindFirstChild(who)
+        end
+        if not plr then return false, "no player" end
+        return skinCopyTo(plr)
+    end,
+    restoreSkin = skinRestore,
+    skin = skin,
+    tab = function(name) selectTab(name) end,
+    selectSkinPlayer = function(name)
+        local plr = type(name) == "string" and Players:FindFirstChild(name) or name
+        local entry = plr and skinList.rows[plr]
+        if not plr or not entry then return nil end
+        skinSelect(plr, entry)
+        return skinList.selected and skinList.selected.Name or nil
+    end,
+    skinList = skinList,
+}
+
+-- start -------------------------------------------------------------
+
+gui.Parent = parentGui
+selectTab("Movement")
+setOpen(true, true)
+toast("UNIVERSAL loaded  ·  L to open")
