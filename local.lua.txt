@@ -1,0 +1,3096 @@
+local function safeCloneRef(inst)
+	if typeof(cloneref) == "function" then
+		local ok, res = pcall(cloneref, inst)
+		if ok and res then
+			return res
+		end
+	end
+	return inst
+end
+
+local Players = safeCloneRef(game:GetService("Players"))
+local TweenService = safeCloneRef(game:GetService("TweenService"))
+local UserInputService = safeCloneRef(game:GetService("UserInputService"))
+local HttpService = safeCloneRef(game:GetService("HttpService"))
+local TextChatService = safeCloneRef(game:GetService("TextChatService"))
+local ReplicatedStorage = safeCloneRef(game:GetService("ReplicatedStorage"))
+local RunService = safeCloneRef(game:GetService("RunService"))
+local GuiService = safeCloneRef(game:GetService("GuiService"))
+local CoreGui = safeCloneRef(game:GetService("CoreGui"))
+
+local LocalPlayer = Players.LocalPlayer
+while not LocalPlayer do
+	task.wait(0.05)
+	LocalPlayer = Players.LocalPlayer
+end
+
+local CONFIG_FILE = "LunariumV1_Config.json"
+local BG_FILE_PREFIX = "LunariumV1_BG"
+
+local Registry = {
+	Connections = {},
+	Tweens = {},
+	Threads = {},
+	Instances = {},
+}
+
+local State = {
+	Destroyed = false,
+	Minimized = false,
+	ActiveTab = "Chat",
+	BusyChat = false,
+	BusyGlobal = false,
+	EffectiveMode = "PC",
+	LastGlobalTriggerTime = 0,
+	UserCooldowns = {},
+	ProcessedChat = {},
+	RecentAiSent = {},
+	ChatHistory = {},
+	MemoryHistory = {},
+	ChatBubbleCount = 0,
+	GlobalLogCount = 0,
+	ActiveDropdown = nil,
+}
+
+local Config = {
+	ApiKey = "",
+	Provider = "Auto Detect",
+	CustomBaseUrl = "",
+	SelectedModel = "llama-3.3-70b-versatile",
+	CustomModels = {},
+	AiName = "Lunarium",
+	SystemPrompt = "You are Lunarium, a helpful, concise, and friendly AI assistant inside Roblox.",
+	ResponsePrefix = "[Lunarium] ",
+	MaxReplyLength = 220,
+	ReplyCooldown = 3,
+	MemoryEnabled = true,
+	MemoryDepth = 6,
+	BannedUsers = {},
+	ThemeName = "Lunarium Violet",
+	Language = "EN",
+	DeviceMode = "Auto",
+	LowLagMode = false,
+	AnimatedEffects = true,
+	PostToRobloxChat = false,
+	GlobalMode = false,
+	GlobalChatOutput = true,
+	CustomBgUrl = "",
+}
+
+local DefaultModels = {
+	"llama-3.3-70b-versatile",
+	"llama-3.1-8b-instant",
+	"qwen/qwen3-32b",
+	"deepseek-r1-distill-llama-70b",
+	"gemma2-9b-it",
+	"meta-llama/llama-4-scout-17b-16e-instruct",
+	"meta-llama/llama-3.3-70b-instruct:free",
+	"deepseek/deepseek-r1:free",
+	"qwen/qwen-2.5-72b-instruct:free",
+	"google/gemma-3-27b-it:free",
+	"openai/gpt-4o-mini",
+	"anthropic/claude-3.5-haiku",
+	"gemini-2.5-flash",
+	"gemini-2.5-pro",
+	"gemini-2.0-flash",
+	"gpt-4o-mini",
+	"gpt-4.1-mini",
+	"gpt-4o",
+}
+
+local Providers = {
+	"Auto Detect",
+	"Groq",
+	"OpenRouter",
+	"Gemini",
+	"OpenAI",
+	"Custom Endpoint",
+}
+
+local Themes = {
+	["Lunarium Violet"] = {
+		Primary = Color3.fromRGB(16, 15, 28),
+		Secondary = Color3.fromRGB(24, 22, 42),
+		Card = Color3.fromRGB(32, 29, 54),
+		Input = Color3.fromRGB(20, 18, 35),
+		Accent = Color3.fromRGB(139, 92, 246),
+		AccentAlt = Color3.fromRGB(236, 72, 153),
+		Text = Color3.fromRGB(244, 244, 255),
+		Muted = Color3.fromRGB(164, 160, 196),
+		Stroke = Color3.fromRGB(78, 66, 128),
+		Danger = Color3.fromRGB(239, 68, 68),
+		Success = Color3.fromRGB(34, 197, 94),
+		Warning = Color3.fromRGB(245, 158, 11),
+	},
+	["Midnight Obsidian"] = {
+		Primary = Color3.fromRGB(12, 13, 18),
+		Secondary = Color3.fromRGB(20, 22, 30),
+		Card = Color3.fromRGB(28, 31, 42),
+		Input = Color3.fromRGB(15, 17, 24),
+		Accent = Color3.fromRGB(59, 130, 246),
+		AccentAlt = Color3.fromRGB(99, 102, 241),
+		Text = Color3.fromRGB(241, 245, 249),
+		Muted = Color3.fromRGB(148, 163, 184),
+		Stroke = Color3.fromRGB(55, 65, 81),
+		Danger = Color3.fromRGB(239, 68, 68),
+		Success = Color3.fromRGB(34, 197, 94),
+		Warning = Color3.fromRGB(245, 158, 11),
+	},
+	["Cyber Mint"] = {
+		Primary = Color3.fromRGB(11, 22, 22),
+		Secondary = Color3.fromRGB(17, 33, 33),
+		Card = Color3.fromRGB(23, 45, 44),
+		Input = Color3.fromRGB(13, 26, 26),
+		Accent = Color3.fromRGB(16, 185, 129),
+		AccentAlt = Color3.fromRGB(6, 182, 212),
+		Text = Color3.fromRGB(236, 253, 245),
+		Muted = Color3.fromRGB(134, 189, 176),
+		Stroke = Color3.fromRGB(40, 92, 84),
+		Danger = Color3.fromRGB(239, 68, 68),
+		Success = Color3.fromRGB(52, 211, 153),
+		Warning = Color3.fromRGB(251, 191, 36),
+	},
+	["Solar Ember"] = {
+		Primary = Color3.fromRGB(24, 15, 14),
+		Secondary = Color3.fromRGB(35, 22, 20),
+		Card = Color3.fromRGB(48, 30, 26),
+		Input = Color3.fromRGB(28, 18, 16),
+		Accent = Color3.fromRGB(249, 115, 22),
+		AccentAlt = Color3.fromRGB(239, 68, 68),
+		Text = Color3.fromRGB(255, 247, 237),
+		Muted = Color3.fromRGB(214, 168, 146),
+		Stroke = Color3.fromRGB(112, 62, 46),
+		Danger = Color3.fromRGB(220, 38, 38),
+		Success = Color3.fromRGB(34, 197, 94),
+		Warning = Color3.fromRGB(250, 204, 21),
+	},
+	["Frost Glass"] = {
+		Primary = Color3.fromRGB(20, 28, 38),
+		Secondary = Color3.fromRGB(28, 39, 53),
+		Card = Color3.fromRGB(38, 52, 70),
+		Input = Color3.fromRGB(22, 31, 43),
+		Accent = Color3.fromRGB(56, 189, 248),
+		AccentAlt = Color3.fromRGB(168, 85, 247),
+		Text = Color3.fromRGB(240, 249, 255),
+		Muted = Color3.fromRGB(165, 192, 218),
+		Stroke = Color3.fromRGB(74, 102, 134),
+		Danger = Color3.fromRGB(248, 113, 113),
+		Success = Color3.fromRGB(74, 222, 128),
+		Warning = Color3.fromRGB(251, 191, 36),
+	},
+}
+
+local Locales = {
+	EN = {
+		TabChat = "Chat",
+		TabGlobal = "Global",
+		TabSettings = "Settings",
+		Ready = "Ready",
+		Thinking = "Thinking...",
+		Send = "Send",
+		Clear = "Clear",
+		ChatPlaceholder = "Ask Lunarium anything...",
+		PostRobloxChat = "Post Replies to Roblox Chat",
+		ChatWelcome = "Lunarium V1 is ready. Add your API key in Settings to start chatting.",
+		GlobalHeader = "Public Mention-Triggered AI",
+		GlobalMode = "Use AI in Global (Other Players)",
+		GlobalOutput = "Send Global Replies to Game Chat",
+		GlobalStatusIdle = "Listening for mentions...",
+		GlobalLastTrigger = "Last Trigger:",
+		GlobalNone = "None",
+		GlobalCooldown = "Cooldown:",
+		GlobalLogHeader = "Activity Log",
+		SecApi = "API & Provider",
+		ApiKeyLabel = "API Key",
+		ApiKeyPlaceholder = "Paste API key (gsk_, sk-or-, AIza, sk-...)",
+		ProviderLabel = "Provider",
+		CustomUrlLabel = "Custom Base URL",
+		CustomUrlPlaceholder = "https://api.example.com/v1/chat/completions",
+		SecModels = "AI Models",
+		ModelLabel = "Selected Model",
+		CustomModelPlaceholder = "Enter custom model ID...",
+		SecIdentity = "AI Identity & Behavior",
+		AiNameLabel = "AI Name (Trigger Word)",
+		SystemPromptLabel = "System Prompt",
+		PrefixLabel = "Response Prefix",
+		MaxLenLabel = "Max Reply Length",
+		CooldownLabel = "Reply Cooldown (s)",
+		MemoryEnabledLabel = "Conversation Memory",
+		MemoryDepthLabel = "Memory Depth (Turns)",
+		SecBanned = "Banned Players",
+		BanPlaceholder = "Username or DisplayName...",
+		Ban = "Ban",
+		Unban = "Unban",
+		QuickBanLabel = "Quick Ban Server Player",
+		NoBanned = "No banned players.",
+		SecDevice = "Device & Performance",
+		DeviceModeLabel = "Device Mode",
+		Auto = "Auto",
+		Mobile = "Mobile",
+		PC = "PC",
+		LowLagMode = "Low-Lag / Performance Mode",
+		SecLanguage = "Language",
+		SecThemes = "Themes & Visuals",
+		AnimatedEffects = "Animated Gradients & Effects",
+		SecBg = "Custom Background",
+		Download = "Download",
+		ClearBg = "Clear",
+		SecConfig = "Configuration",
+		SaveConfig = "Save Config",
+		LoadConfig = "Load Config",
+		DeleteScript = "Delete Script",
+		ErrNoKey = "Missing API Key. Please set it in Settings.",
+		ErrHttp = "HTTP request failed: ",
+		ErrInvalidUrl = "Invalid URL. Must start with http:// or https://",
+		ErrNoFs = "Filesystem API (writefile/getcustomasset) unavailable.",
+		BgApplied = "Custom background applied.",
+		BgCleared = "Custom background cleared.",
+		BgDownloading = "Downloading image...",
+		ConfigSaved = "Configuration saved.",
+		ConfigLoaded = "Configuration loaded.",
+		ConfigMissing = "No saved configuration found.",
+		YouTag = "You",
+		SystemTag = "System",
+		CooldownActive = "Cooldown active",
+		ModelAdded = "Added & selected model: ",
+	},
+	RU = {
+		TabChat = "Чат",
+		TabGlobal = "Глобал",
+		TabSettings = "Настройки",
+		Ready = "Готов",
+		Thinking = "Думаю...",
+		Send = "Отправить",
+		Clear = "Очистить",
+		ChatPlaceholder = "Спросите Lunarium о чём угодно...",
+		PostRobloxChat = "Отправлять ответы в чат Roblox",
+		ChatWelcome = "Lunarium V1 готов. Добавьте API-ключ в Настройках для начала.",
+		GlobalHeader = "Публичный ИИ по упоминанию",
+		GlobalMode = "ИИ в Глобале (Другие игроки)",
+		GlobalOutput = "Отправлять ответы Глобала в чат",
+		GlobalStatusIdle = "Ожидание упоминаний...",
+		GlobalLastTrigger = "Последний триггер:",
+		GlobalNone = "Нет",
+		GlobalCooldown = "Задержка:",
+		GlobalLogHeader = "Журнал активности",
+		SecApi = "API и Провайдер",
+		ApiKeyLabel = "API Ключ",
+		ApiKeyPlaceholder = "Вставьте ключ (gsk_, sk-or-, AIza, sk-...)",
+		ProviderLabel = "Провайдер",
+		CustomUrlLabel = "Свой Base URL",
+		CustomUrlPlaceholder = "https://api.example.com/v1/chat/completions",
+		SecModels = "Модели ИИ",
+		ModelLabel = "Выбранная модель",
+		CustomModelPlaceholder = "Введите ID своей модели...",
+		SecIdentity = "Личность ИИ и Поведение",
+		AiNameLabel = "Имя ИИ (Триггер)",
+		SystemPromptLabel = "Системный промпт",
+		PrefixLabel = "Префикс ответа",
+		MaxLenLabel = "Макс. длина ответа",
+		CooldownLabel = "Задержка ответа (с)",
+		MemoryEnabledLabel = "Память диалога",
+		MemoryDepthLabel = "Глубина памяти",
+		SecBanned = "Забаненные игроки",
+		BanPlaceholder = "Ник или DisplayName...",
+		Ban = "Бан",
+		Unban = "Разбан",
+		QuickBanLabel = "Быстрый бан игрока",
+		NoBanned = "Нет забаненных игроков.",
+		SecDevice = "Устройство и Производительность",
+		DeviceModeLabel = "Режим устройства",
+		Auto = "Авто",
+		Mobile = "Мобайл",
+		PC = "ПК",
+		LowLagMode = "Режим без лагов (Low-Lag)",
+		SecLanguage = "Язык",
+		SecThemes = "Темы и Эффекты",
+		AnimatedEffects = "Анимированные градиенты",
+		SecBg = "Свой фон",
+		Download = "Скачать",
+		ClearBg = "Сброс",
+		SecConfig = "Конфигурация",
+		SaveConfig = "Сохранить конфиг",
+		LoadConfig = "Загрузить конфиг",
+		DeleteScript = "Удалить скрипт",
+		ErrNoKey = "Нет API-ключа. Укажите его в Настройках.",
+		ErrHttp = "Ошибка HTTP-запроса: ",
+		ErrInvalidUrl = "Неверный URL. Должен начинаться с http:// или https://",
+		ErrNoFs = "Файловая система (writefile/getcustomasset) недоступна.",
+		BgApplied = "Фон применён.",
+		BgCleared = "Фон сброшен.",
+		BgDownloading = "Загрузка изображения...",
+		ConfigSaved = "Конфигурация сохранена.",
+		ConfigLoaded = "Конфигурация загружена.",
+		ConfigMissing = "Сохранённый конфиг не найден.",
+		YouTag = "Вы",
+		SystemTag = "Система",
+		CooldownActive = "Кулдаун активен",
+		ModelAdded = "Добавлена модель: ",
+	},
+	UZ = {
+		TabChat = "Chat",
+		TabGlobal = "Global",
+		TabSettings = "Sozlamalar",
+		Ready = "Tayyor",
+		Thinking = "O'ylayapti...",
+		Send = "Yuborish",
+		Clear = "Tozalash",
+		ChatPlaceholder = "Lunariumdan xohlagan narsani so'rang...",
+		PostRobloxChat = "Javoblarni Roblox chatiga yuborish",
+		ChatWelcome = "Lunarium V1 tayyor. Boshlash uchun Sozlamalarda API kalitini kiriting.",
+		GlobalHeader = "Ommaviy Eslatma Orqali AI",
+		GlobalMode = "Globalda AI (Boshqa o'yinchilar)",
+		GlobalOutput = "Global javoblarni o'yin chatiga yuborish",
+		GlobalStatusIdle = "Eslatmalar kutilmoqda...",
+		GlobalLastTrigger = "Oxirgi chaqiruv:",
+		GlobalNone = "Yo'q",
+		GlobalCooldown = "Kutish vaqti:",
+		GlobalLogHeader = "Faoliyat jurnali",
+		SecApi = "API va Provayder",
+		ApiKeyLabel = "API Kalit",
+		ApiKeyPlaceholder = "Kalitni kiriting (gsk_, sk-or-, AIza, sk-...)",
+		ProviderLabel = "Provayder",
+		CustomUrlLabel = "Maxsus Base URL",
+		CustomUrlPlaceholder = "https://api.example.com/v1/chat/completions",
+		SecModels = "AI Modellari",
+		ModelLabel = "Tanlangan model",
+		CustomModelPlaceholder = "Maxsus model ID kiriting...",
+		SecIdentity = "AI Shaxsi va Xulqi",
+		AiNameLabel = "AI Nomi (Chaqiruv so'zi)",
+		SystemPromptLabel = "Tizim ko'rsatmasi",
+		PrefixLabel = "Javob prefiksi",
+		MaxLenLabel = "Maks. javob uzunligi",
+		CooldownLabel = "Javob kutish vaqti (s)",
+		MemoryEnabledLabel = "Suhbat xotirasi",
+		MemoryDepthLabel = "Xotira chuqurligi",
+		SecBanned = "Bloklangan o'yinchilar",
+		BanPlaceholder = "Username yoki DisplayName...",
+		Ban = "Ban",
+		Unban = "Bandan olish",
+		QuickBanLabel = "Server o'yinchisini tezkor banlash",
+		NoBanned = "Bloklangan o'yinchilar yo'q.",
+		SecDevice = "Qurilma va Tezlik",
+		DeviceModeLabel = "Qurilma rejimi",
+		Auto = "Avto",
+		Mobile = "Mobil",
+		PC = "Kompyuter",
+		LowLagMode = "Kam lag / Tezkor rejim",
+		SecLanguage = "Til",
+		SecThemes = "Mavzular va Effektlar",
+		AnimatedEffects = "Animatsiyali gradientlar",
+		SecBg = "Maxsus fon",
+		Download = "Yuklab olish",
+		ClearBg = "Tozalash",
+		SecConfig = "Konfiguratsiya",
+		SaveConfig = "Saqlash",
+		LoadConfig = "Yuklash",
+		DeleteScript = "Skriptni o'chirish",
+		ErrNoKey = "API kaliti yo'q. Sozlamalarda kiriting.",
+		ErrHttp = "HTTP so'rov xatosi: ",
+		ErrInvalidUrl = "Noto'g'ri URL. http:// yoki https:// bilan boshlanishi kerak",
+		ErrNoFs = "Fayl tizimi (writefile/getcustomasset) mavjud emas.",
+		BgApplied = "Maxsus fon o'rnatildi.",
+		BgCleared = "Maxsus fon olib tashlandi.",
+		BgDownloading = "Rasm yuklanmoqda...",
+		ConfigSaved = "Sozlamalar saqlandi.",
+		ConfigLoaded = "Sozlamalar yuklandi.",
+		ConfigMissing = "Saqlangan sozlamalar topilmadi.",
+		YouTag = "Siz",
+		SystemTag = "Tizim",
+		CooldownActive = "Kutish vaqti faol",
+		ModelAdded = "Model qo'shildi: ",
+	},
+	DE = {
+		TabChat = "Chat",
+		TabGlobal = "Global",
+		TabSettings = "Einstellungen",
+		Ready = "Bereit",
+		Thinking = "Denkt nach...",
+		Send = "Senden",
+		Clear = "Leeren",
+		ChatPlaceholder = "Frage Lunarium etwas...",
+		PostRobloxChat = "Antworten in Roblox-Chat senden",
+		ChatWelcome = "Lunarium V1 ist bereit. Füge deinen API-Schlüssel in den Einstellungen hinzu.",
+		GlobalHeader = "Öffentliche Erwähnungs-KI",
+		GlobalMode = "KI im Global-Chat (Andere Spieler)",
+		GlobalOutput = "Global-Antworten in Spielchat senden",
+		GlobalStatusIdle = "Warte auf Erwähnungen...",
+		GlobalLastTrigger = "Letzter Auslöser:",
+		GlobalNone = "Keine",
+		GlobalCooldown = "Abklingzeit:",
+		GlobalLogHeader = "Aktivitätsprotokoll",
+		SecApi = "API & Anbieter",
+		ApiKeyLabel = "API-Schlüssel",
+		ApiKeyPlaceholder = "Schlüssel einfügen (gsk_, sk-or-, AIza, sk-...)",
+		ProviderLabel = "Anbieter",
+		CustomUrlLabel = "Eigene Basis-URL",
+		CustomUrlPlaceholder = "https://api.example.com/v1/chat/completions",
+		SecModels = "KI-Modelle",
+		ModelLabel = "Ausgewähltes Modell",
+		CustomModelPlaceholder = "Eigene Modell-ID eingeben...",
+		SecIdentity = "KI-Identität & Verhalten",
+		AiNameLabel = "KI-Name (Auslösewort)",
+		SystemPromptLabel = "System-Prompt",
+		PrefixLabel = "Antwort-Präfix",
+		MaxLenLabel = "Max. Antwortlänge",
+		CooldownLabel = "Antwort-Abklingzeit (s)",
+		MemoryEnabledLabel = "Gesprächsgedächtnis",
+		MemoryDepthLabel = "Gedächtnistiefe",
+		SecBanned = "Gebannte Spieler",
+		BanPlaceholder = "Benutzername oder Anzeigename...",
+		Ban = "Bannen",
+		Unban = "Entbannen",
+		QuickBanLabel = "Server-Spieler schnell bannen",
+		NoBanned = "Keine gebannten Spieler.",
+		SecDevice = "Gerät & Leistung",
+		DeviceModeLabel = "Gerätemodus",
+		Auto = "Auto",
+		Mobile = "Mobil",
+		PC = "PC",
+		LowLagMode = "Low-Lag / Leistungsmodus",
+		SecLanguage = "Sprache",
+		SecThemes = "Designs & Effekte",
+		AnimatedEffects = "Animierte Farbverläufe",
+		SecBg = "Eigener Hintergrund",
+		Download = "Herunterladen",
+		ClearBg = "Zurücksetzen",
+		SecConfig = "Konfiguration",
+		SaveConfig = "Konfig speichern",
+		LoadConfig = "Konfig laden",
+		DeleteScript = "Skript löschen",
+		ErrNoKey = "API-Schlüssel fehlt. Bitte in den Einstellungen festlegen.",
+		ErrHttp = "HTTP-Anfrage fehlgeschlagen: ",
+		ErrInvalidUrl = "Ungültige URL. Muss mit http:// oder https:// beginnen",
+		ErrNoFs = "Dateisystem (writefile/getcustomasset) nicht verfügbar.",
+		BgApplied = "Hintergrund angewendet.",
+		BgCleared = "Hintergrund entfernt.",
+		BgDownloading = "Bild wird heruntergeladen...",
+		ConfigSaved = "Konfiguration gespeichert.",
+		ConfigLoaded = "Konfiguration geladen.",
+		ConfigMissing = "Keine gespeicherte Konfiguration gefunden.",
+		YouTag = "Du",
+		SystemTag = "System",
+		CooldownActive = "Abklingzeit aktiv",
+		ModelAdded = "Modell hinzugefügt: ",
+	},
+}
+
+local function tr(key)
+	local langTable = Locales[Config.Language] or Locales.EN
+	return langTable[key] or Locales.EN[key] or key
+end
+
+local function getTheme()
+	return Themes[Config.ThemeName] or Themes["Lunarium Violet"]
+end
+
+local function trackConn(conn)
+	if conn then
+		table.insert(Registry.Connections, conn)
+	end
+	return conn
+end
+
+local function trackThread(th)
+	if th then
+		table.insert(Registry.Threads, th)
+	end
+	return th
+end
+
+local function trackInst(inst)
+	if inst then
+		table.insert(Registry.Instances, inst)
+	end
+	return inst
+end
+
+local function safeTween(obj, duration, props, style, dir)
+	if State.Destroyed or not obj or not obj.Parent then
+		return nil
+	end
+	local d = duration
+	if Config.LowLagMode then
+		d = math.min(duration, 0.04)
+	end
+	if d <= 0 then
+		for k, v in props do
+			pcall(function()
+				obj[k] = v
+			end)
+		end
+		return nil
+	end
+	local info = TweenInfo.new(d, style or Enum.EasingStyle.Quad, dir or Enum.EasingDirection.Out)
+	local tw = TweenService:Create(obj, info, props)
+	table.insert(Registry.Tweens, tw)
+	tw:Play()
+	return tw
+end
+
+local function cleanupAll()
+	if State.Destroyed then
+		return
+	end
+	State.Destroyed = true
+	for _, th in Registry.Threads do
+		pcall(task.cancel, th)
+	end
+	table.clear(Registry.Threads)
+	for _, tw in Registry.Tweens do
+		pcall(function()
+			tw:Cancel()
+		end)
+	end
+	table.clear(Registry.Tweens)
+	for _, conn in Registry.Connections do
+		pcall(function()
+			conn:Disconnect()
+		end)
+	end
+	table.clear(Registry.Connections)
+	for _, inst in Registry.Instances do
+		pcall(function()
+			inst:Destroy()
+		end)
+	end
+	table.clear(Registry.Instances)
+end
+
+local function safeGetGuiParent()
+	if typeof(gethui) == "function" then
+		local ok, res = pcall(gethui)
+		if ok and res then
+			return res
+		end
+	end
+	local okCore, hasChild = pcall(function()
+		return CoreGui:FindFirstChild("RobloxGui") ~= nil or CoreGui.Name == "CoreGui"
+	end)
+	if okCore and hasChild then
+		return CoreGui
+	end
+	local pgui = LocalPlayer:FindFirstChildOfClass("PlayerGui") or LocalPlayer:WaitForChild("PlayerGui", 5)
+	return pgui
+end
+
+local function getHttpFunc()
+	if typeof(request) == "function" then
+		return request
+	end
+	if typeof(http_request) == "function" then
+		return http_request
+	end
+	if typeof(syn) == "table" and typeof(syn.request) == "function" then
+		return syn.request
+	end
+	if typeof(fluxus_request) == "function" then
+		return fluxus_request
+	end
+	if typeof(krnl) == "table" and typeof(krnl.request) == "function" then
+		return krnl.request
+	end
+	if typeof(http) == "table" and typeof(http.request) == "function" then
+		return http.request
+	end
+	return nil
+end
+
+local function performHttpRequest(reqTable)
+	local fn = getHttpFunc()
+	if fn then
+		local ok, res = pcall(fn, reqTable)
+		if ok and typeof(res) == "table" then
+			local status = tonumber(res.StatusCode or res.status_code or res.Status or 0) or 0
+			local body = res.Body or res.body or ""
+			local headers = res.Headers or res.headers or {}
+			return true, status, body, headers
+		end
+		return false, 0, tostring(res), {}
+	end
+	local ok, res = pcall(function()
+		return HttpService:RequestAsync({
+			Url = reqTable.Url,
+			Method = reqTable.Method or "GET",
+			Headers = reqTable.Headers or {},
+			Body = reqTable.Body,
+		})
+	end)
+	if ok and typeof(res) == "table" then
+		return true, tonumber(res.StatusCode) or 0, res.Body or "", res.Headers or {}
+	end
+	return false, 0, tostring(res), {}
+end
+
+local function trimString(s)
+	if typeof(s) ~= "string" then
+		return ""
+	end
+	return (s:gsub("^%s+", ""):gsub("%s+$", ""))
+end
+
+local function resolveProvider(apiKey, selectedProvider, modelName)
+	if selectedProvider ~= "Auto Detect" then
+		return selectedProvider
+	end
+	local key = trimString(apiKey)
+	if key:sub(1, 4) == "gsk_" then
+		return "Groq"
+	elseif key:sub(1, 6) == "sk-or-" then
+		return "OpenRouter"
+	elseif key:sub(1, 4) == "AIza" then
+		return "Gemini"
+	elseif key:sub(1, 3) == "sk-" then
+		return "OpenAI"
+	end
+	local m = tostring(modelName):lower()
+	if m:find("gemini", 1, true) then
+		return "Gemini"
+	elseif m:find(":free", 1, true) or m:find("anthropic/", 1, true) then
+		return "OpenRouter"
+	end
+	return "OpenAI"
+end
+
+local function cleanModelOutput(text)
+	if typeof(text) ~= "string" then
+		return ""
+	end
+	local cleaned = text:gsub("<think>.-</think>", "")
+	return trimString(cleaned)
+end
+
+local function callAiApi(messagesList, callback)
+	if State.Destroyed then
+		return
+	end
+	local apiKey = trimString(Config.ApiKey)
+	if apiKey == "" then
+		callback(false, tr("ErrNoKey"))
+		return
+	end
+	local model = trimString(Config.SelectedModel)
+	if model == "" then
+		model = "llama-3.3-70b-versatile"
+	end
+	local provider = resolveProvider(apiKey, Config.Provider, model)
+	local sysPrompt = trimString(Config.SystemPrompt)
+	local th = task.spawn(function()
+		local url = ""
+		local headers = {
+			["Content-Type"] = "application/json",
+		}
+		local payload = {}
+		if provider == "Gemini" then
+			url = "https://generativelanguage.googleapis.com/v1beta/models/" .. model .. ":generateContent?key=" .. apiKey
+			local contents = {}
+			for _, msg in messagesList do
+				local role = msg.role == "assistant" and "model" or "user"
+				table.insert(contents, {
+					role = role,
+					parts = { { text = msg.content } },
+				})
+			end
+			payload = {
+				contents = contents,
+				generationConfig = {
+					temperature = 0.7,
+					maxOutputTokens = 512,
+				},
+			}
+			if sysPrompt ~= "" then
+				payload.systemInstruction = {
+					parts = { { text = sysPrompt } },
+				}
+			end
+		else
+			if provider == "Groq" then
+				url = "https://api.groq.com/openai/v1/chat/completions"
+			elseif provider == "OpenRouter" then
+				url = "https://openrouter.ai/api/v1/chat/completions"
+				headers["HTTP-Referer"] = "https://roblox.com"
+				headers["X-Title"] = "Lunarium V1"
+			elseif provider == "OpenAI" then
+				url = "https://api.openai.com/v1/chat/completions"
+			elseif provider == "Custom Endpoint" then
+				url = trimString(Config.CustomBaseUrl)
+				if url == "" then
+					callback(false, tr("ErrInvalidUrl"))
+					return
+				end
+			end
+			headers["Authorization"] = "Bearer " .. apiKey
+			local finalMessages = {}
+			if sysPrompt ~= "" then
+				table.insert(finalMessages, { role = "system", content = sysPrompt })
+			end
+			for _, msg in messagesList do
+				table.insert(finalMessages, { role = msg.role, content = msg.content })
+			end
+			payload = {
+				model = model,
+				messages = finalMessages,
+				temperature = 0.7,
+				max_tokens = 512,
+			}
+		end
+
+		local encodedOk, encodedBody = pcall(function()
+			return HttpService:JSONEncode(payload)
+		end)
+		if not encodedOk then
+			callback(false, "JSON encode error")
+			return
+		end
+
+		local reqOk, status, body = performHttpRequest({
+			Url = url,
+			Method = "POST",
+			Headers = headers,
+			Body = encodedBody,
+		})
+		if State.Destroyed then
+			return
+		end
+		if not reqOk then
+			callback(false, tr("ErrHttp") .. tostring(body))
+			return
+		end
+		local decOk, decoded = pcall(function()
+			return HttpService:JSONDecode(body)
+		end)
+		if status < 200 or status >= 300 then
+			local errMsg = "HTTP " .. tostring(status)
+			if decOk and typeof(decoded) == "table" then
+				if typeof(decoded.error) == "table" and decoded.error.message then
+					errMsg = errMsg .. ": " .. tostring(decoded.error.message)
+				elseif decoded.message then
+					errMsg = errMsg .. ": " .. tostring(decoded.message)
+				end
+			end
+			callback(false, errMsg)
+			return
+		end
+		if not decOk or typeof(decoded) ~= "table" then
+			callback(false, "Invalid JSON response")
+			return
+		end
+		local replyText = nil
+		if provider == "Gemini" then
+			if typeof(decoded.candidates) == "table" and decoded.candidates[1] then
+				local c = decoded.candidates[1]
+				if typeof(c.content) == "table" and typeof(c.content.parts) == "table" and c.content.parts[1] then
+					replyText = c.content.parts[1].text
+				end
+			end
+		else
+			if typeof(decoded.choices) == "table" and decoded.choices[1] then
+				local ch = decoded.choices[1]
+				if typeof(ch.message) == "table" then
+					replyText = ch.message.content
+				end
+			end
+		end
+		replyText = cleanModelOutput(replyText)
+		if replyText == "" then
+			callback(false, "Empty AI response")
+			return
+		end
+		callback(true, replyText)
+	end)
+	trackThread(th)
+end
+
+local function formatForRobloxChat(rawText)
+	local prefix = Config.ResponsePrefix or ""
+	local maxLen = math.clamp(tonumber(Config.MaxReplyLength) or 220, 40, 600)
+	local clean = rawText:gsub("[\r\n]+", " "):gsub("%s+", " ")
+	local combined = prefix .. clean
+	if #combined > maxLen then
+		combined = combined:sub(1, maxLen - 3) .. "..."
+	end
+	return combined
+end
+
+local function markAiSent(text)
+	local norm = trimString(text):lower()
+	State.RecentAiSent[norm] = os.clock()
+	for k, t in State.RecentAiSent do
+		if os.clock() - t > 15 then
+			State.RecentAiSent[k] = nil
+		end
+	end
+end
+
+local function sendToRobloxChat(rawText)
+	if State.Destroyed then
+		return false
+	end
+	local finalMsg = formatForRobloxChat(rawText)
+	markAiSent(finalMsg)
+	local sent = false
+	local okTcs = pcall(function()
+		if TextChatService.ChatVersion == Enum.ChatVersion.TextChatService then
+			local channels = TextChatService:FindFirstChild("TextChannels")
+			if channels then
+				local target = channels:FindFirstChild("RBXGeneral") or channels:FindFirstChildOfClass("TextChannel")
+				if target then
+					target:SendAsync(finalMsg)
+					sent = true
+				end
+			end
+		end
+	end)
+	if okTcs and sent then
+		return true
+	end
+	local okLegacy = pcall(function()
+		local chatEvents = ReplicatedStorage:FindFirstChild("DefaultChatSystemChatEvents")
+		if chatEvents then
+			local sayReq = chatEvents:FindFirstChild("SayMessageRequest")
+			if sayReq and sayReq:IsA("RemoteEvent") then
+				sayReq:FireServer(finalMsg, "All")
+				sent = true
+			end
+		end
+	end)
+	return okLegacy and sent
+end
+
+local function isUserBanned(player)
+	if not player then
+		return false
+	end
+	local nameLower = player.Name:lower()
+	local dispLower = player.DisplayName:lower()
+	for _, entry in Config.BannedUsers do
+		local b = trimString(entry):lower()
+		if b ~= "" and (b == nameLower or b == dispLower) then
+			return true
+		end
+	end
+	return false
+end
+
+local function getAllModels()
+	local list = {}
+	local seen = {}
+	for _, m in DefaultModels do
+		if not seen[m] then
+			seen[m] = true
+			table.insert(list, m)
+		end
+	end
+	for _, m in Config.CustomModels do
+		local cm = trimString(m)
+		if cm ~= "" and not seen[cm] then
+			seen[cm] = true
+			table.insert(list, cm)
+		end
+	end
+	return list
+end
+
+local ThemeUpdaters = {}
+local LangUpdaters = {}
+
+local function registerTheme(fn)
+	table.insert(ThemeUpdaters, fn)
+	fn(getTheme(), false)
+end
+
+local function applyTheme(animate)
+	local t = getTheme()
+	for _, fn in ThemeUpdaters do
+		pcall(fn, t, animate)
+	end
+end
+
+local function registerLang(fn)
+	table.insert(LangUpdaters, fn)
+	fn()
+end
+
+local function applyLanguage()
+	for _, fn in LangUpdaters do
+		pcall(fn)
+	end
+end
+
+local guiParent = safeGetGuiParent()
+if guiParent then
+	local old = guiParent:FindFirstChild("LunariumV1_GUI")
+	if old then
+		pcall(function()
+			old:Destroy()
+		end)
+	end
+end
+
+local ScreenGui = trackInst(Instance.new("ScreenGui"))
+ScreenGui.Name = "LunariumV1_GUI"
+ScreenGui.ResetOnSpawn = false
+ScreenGui.IgnoreGuiInset = true
+ScreenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+ScreenGui.DisplayOrder = 100
+ScreenGui.Parent = guiParent
+
+local MainFrame = Instance.new("Frame")
+MainFrame.Name = "MainFrame"
+MainFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+MainFrame.Position = UDim2.fromScale(0.5, 0.5)
+MainFrame.Size = UDim2.fromOffset(580, 500)
+MainFrame.ClipsDescendants = true
+MainFrame.BorderSizePixel = 0
+MainFrame.Parent = ScreenGui
+
+local MainCorner = Instance.new("UICorner")
+MainCorner.CornerRadius = UDim.new(0, 14)
+MainCorner.Parent = MainFrame
+
+local MainStroke = Instance.new("UIStroke")
+MainStroke.Thickness = 1.5
+MainStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+MainStroke.Parent = MainFrame
+
+local MainSizeConstraint = Instance.new("UISizeConstraint")
+MainSizeConstraint.MinSize = Vector2.new(300, 340)
+MainSizeConstraint.MaxSize = Vector2.new(720, 660)
+MainSizeConstraint.Parent = MainFrame
+
+local MainBgGradient = Instance.new("UIGradient")
+MainBgGradient.Rotation = 45
+MainBgGradient.Parent = MainFrame
+
+local CustomBgImage = Instance.new("ImageLabel")
+CustomBgImage.Name = "CustomBgImage"
+CustomBgImage.Size = UDim2.fromScale(1, 1)
+CustomBgImage.BackgroundTransparency = 1
+CustomBgImage.Image = ""
+CustomBgImage.ImageTransparency = 0.72
+CustomBgImage.ScaleType = Enum.ScaleType.Crop
+CustomBgImage.ZIndex = 1
+CustomBgImage.Visible = false
+CustomBgImage.Parent = MainFrame
+
+local CustomBgCorner = Instance.new("UICorner")
+CustomBgCorner.CornerRadius = UDim.new(0, 14)
+CustomBgCorner.Parent = CustomBgImage
+
+local ContentRoot = Instance.new("Frame")
+ContentRoot.Name = "ContentRoot"
+ContentRoot.Size = UDim2.fromScale(1, 1)
+ContentRoot.BackgroundTransparency = 1
+ContentRoot.ZIndex = 2
+ContentRoot.Parent = MainFrame
+
+local Header = Instance.new("Frame")
+Header.Name = "Header"
+Header.Size = UDim2.new(1, 0, 0, 48)
+Header.BorderSizePixel = 0
+Header.Parent = ContentRoot
+
+local HeaderCorner = Instance.new("UICorner")
+HeaderCorner.CornerRadius = UDim.new(0, 14)
+HeaderCorner.Parent = Header
+
+local HeaderMask = Instance.new("Frame")
+HeaderMask.Size = UDim2.new(1, 0, 0, 14)
+HeaderMask.Position = UDim2.new(0, 0, 1, -14)
+HeaderMask.BorderSizePixel = 0
+HeaderMask.Parent = Header
+
+local HeaderTitle = Instance.new("TextLabel")
+HeaderTitle.Size = UDim2.new(1, -170, 1, 0)
+HeaderTitle.Position = UDim2.new(0, 14, 0, 0)
+HeaderTitle.BackgroundTransparency = 1
+HeaderTitle.Font = Enum.Font.GothamBold
+HeaderTitle.TextSize = 15
+HeaderTitle.TextXAlignment = Enum.TextXAlignment.Left
+HeaderTitle.Text = "Lunarium V1 - Chat With AI"
+HeaderTitle.TextTruncate = Enum.TextTruncate.AtEnd
+HeaderTitle.Parent = Header
+
+local ModeBadge = Instance.new("TextLabel")
+ModeBadge.Size = UDim2.new(0, 96, 0, 24)
+ModeBadge.Position = UDim2.new(1, -146, 0.5, -12)
+ModeBadge.Font = Enum.Font.GothamSemibold
+ModeBadge.TextSize = 11
+ModeBadge.Text = "PC • Ready"
+ModeBadge.BorderSizePixel = 0
+ModeBadge.Parent = Header
+
+local ModeBadgeCorner = Instance.new("UICorner")
+ModeBadgeCorner.CornerRadius = UDim.new(1, 0)
+ModeBadgeCorner.Parent = ModeBadge
+
+local MinimizeBtn = Instance.new("TextButton")
+MinimizeBtn.Size = UDim2.new(0, 34, 0, 30)
+MinimizeBtn.Position = UDim2.new(1, -42, 0.5, -15)
+MinimizeBtn.Font = Enum.Font.GothamBold
+MinimizeBtn.TextSize = 18
+MinimizeBtn.Text = "-"
+MinimizeBtn.AutoButtonColor = false
+MinimizeBtn.BorderSizePixel = 0
+MinimizeBtn.Parent = Header
+
+local MinimizeCorner = Instance.new("UICorner")
+MinimizeCorner.CornerRadius = UDim.new(0, 8)
+MinimizeCorner.Parent = MinimizeBtn
+
+local FloatingPill = Instance.new("TextButton")
+FloatingPill.Name = "FloatingPill"
+FloatingPill.AnchorPoint = Vector2.new(0.5, 0.5)
+FloatingPill.Position = UDim2.new(0.12, 0, 0.2, 0)
+FloatingPill.Size = UDim2.fromOffset(132, 40)
+FloatingPill.Font = Enum.Font.GothamBold
+FloatingPill.TextSize = 13
+FloatingPill.Text = "Lunarium  +"
+FloatingPill.AutoButtonColor = false
+FloatingPill.Visible = false
+FloatingPill.BorderSizePixel = 0
+FloatingPill.Parent = ScreenGui
+
+local PillCorner = Instance.new("UICorner")
+PillCorner.CornerRadius = UDim.new(1, 0)
+PillCorner.Parent = FloatingPill
+
+local PillStroke = Instance.new("UIStroke")
+PillStroke.Thickness = 1.5
+PillStroke.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+PillStroke.Parent = FloatingPill
+
+local TabBar = Instance.new("Frame")
+TabBar.Name = "TabBar"
+TabBar.Size = UDim2.new(1, -20, 0, 38)
+TabBar.Position = UDim2.new(0, 10, 0, 56)
+TabBar.BorderSizePixel = 0
+TabBar.Parent = ContentRoot
+
+local TabBarCorner = Instance.new("UICorner")
+TabBarCorner.CornerRadius = UDim.new(0, 10)
+TabBarCorner.Parent = TabBar
+
+local TabBarLayout = Instance.new("UIListLayout")
+TabBarLayout.FillDirection = Enum.FillDirection.Horizontal
+TabBarLayout.Padding = UDim.new(0, 6)
+TabBarLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+TabBarLayout.Parent = TabBar
+
+local TabBarPad = Instance.new("UIPadding")
+TabBarPad.PaddingLeft = UDim.new(0, 4)
+TabBarPad.PaddingRight = UDim.new(0, 4)
+TabBarPad.Parent = TabBar
+
+local PagesHolder = Instance.new("Frame")
+PagesHolder.Name = "PagesHolder"
+PagesHolder.Size = UDim2.new(1, -20, 1, -106)
+PagesHolder.Position = UDim2.new(0, 10, 0, 100)
+PagesHolder.BackgroundTransparency = 1
+PagesHolder.Parent = ContentRoot
+
+local Pages = {}
+local TabButtons = {}
+
+local function createTab(name, langKey, order)
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1 / 3, -4, 1, -8)
+	btn.LayoutOrder = order
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 13
+	btn.AutoButtonColor = false
+	btn.BorderSizePixel = 0
+	btn.Parent = TabBar
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = btn
+
+	local page = Instance.new("Frame")
+	page.Name = name .. "Page"
+	page.Size = UDim2.fromScale(1, 1)
+	page.BackgroundTransparency = 1
+	page.Visible = (name == State.ActiveTab)
+	page.Parent = PagesHolder
+
+	Pages[name] = page
+	TabButtons[name] = { Button = btn, LangKey = langKey }
+
+	registerLang(function()
+		btn.Text = tr(langKey)
+	end)
+
+	return btn, page
+end
+
+local ChatTabBtn, ChatPage = createTab("Chat", "TabChat", 1)
+local GlobalTabBtn, GlobalPage = createTab("Global", "TabGlobal", 2)
+local SettingsTabBtn, SettingsPage = createTab("Settings", "TabSettings", 3)
+
+local function switchTab(tabName)
+	State.ActiveTab = tabName
+	local t = getTheme()
+	for name, page in Pages do
+		page.Visible = (name == tabName)
+	end
+	for name, info in TabButtons do
+		local isActive = (name == tabName)
+		safeTween(info.Button, 0.15, {
+			BackgroundColor3 = isActive and t.Accent or t.Secondary,
+			TextColor3 = isActive and Color3.new(1, 1, 1) or t.Muted,
+		})
+	end
+end
+
+trackConn(ChatTabBtn.MouseButton1Click:Connect(function()
+	switchTab("Chat")
+end))
+trackConn(GlobalTabBtn.MouseButton1Click:Connect(function()
+	switchTab("Global")
+end))
+trackConn(SettingsTabBtn.MouseButton1Click:Connect(function()
+	switchTab("Settings")
+end))
+
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(MainFrame, dur, { BackgroundColor3 = t.Primary })
+	safeTween(MainStroke, dur, { Color = t.Stroke })
+	safeTween(Header, dur, { BackgroundColor3 = t.Secondary })
+	safeTween(HeaderMask, dur, { BackgroundColor3 = t.Secondary })
+	safeTween(HeaderTitle, dur, { TextColor3 = t.Text })
+	safeTween(ModeBadge, dur, { BackgroundColor3 = t.Card, TextColor3 = t.Accent })
+	safeTween(MinimizeBtn, dur, { BackgroundColor3 = t.Card, TextColor3 = t.Text })
+	safeTween(FloatingPill, dur, { BackgroundColor3 = t.Secondary, TextColor3 = t.Text })
+	safeTween(PillStroke, dur, { Color = t.Accent })
+	safeTween(TabBar, dur, { BackgroundColor3 = t.Secondary })
+	MainBgGradient.Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, t.Primary),
+		ColorSequenceKeypoint.new(1, t.Secondary),
+	})
+	for name, info in TabButtons do
+		local isActive = (name == State.ActiveTab)
+		safeTween(info.Button, dur, {
+			BackgroundColor3 = isActive and t.Accent or t.Secondary,
+			TextColor3 = isActive and Color3.new(1, 1, 1) or t.Muted,
+		})
+	end
+end)
+
+local function updateModeBadge(statusOverride)
+	local statusText = statusOverride or (State.BusyChat and tr("Thinking") or tr("Ready"))
+	ModeBadge.Text = State.EffectiveMode .. " • " .. statusText
+end
+
+local function clampPositionToViewport(frame, targetPos)
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	local insetTop = 36
+	pcall(function()
+		local guiInset = GuiService:GetGuiInset()
+		insetTop = math.max(guiInset.Y, 24)
+	end)
+	local absSize = frame.AbsoluteSize
+	local halfW = absSize.X * 0.5
+	local halfH = absSize.Y * 0.5
+	local minX = halfW + 8
+	local maxX = math.max(minX, vp.X - halfW - 8)
+	local minY = halfH + insetTop + 4
+	local maxY = math.max(minY, vp.Y - halfH - 8)
+	local x = math.clamp(targetPos.X.Offset, minX, maxX)
+	local y = math.clamp(targetPos.Y.Offset, minY, maxY)
+	return UDim2.fromOffset(x, y)
+end
+
+local function makeDraggable(dragHandle, targetFrame, onTapOnly)
+	local dragging = false
+	local dragInput = nil
+	local startMousePos = nil
+	local startFramePos = nil
+	local movedDist = 0
+
+	trackConn(dragHandle.InputBegan:Connect(function(input)
+		if State.Destroyed then
+			return
+		end
+		if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			dragging = true
+			dragInput = input
+			startMousePos = input.Position
+			local absCenter = targetFrame.AbsolutePosition + targetFrame.AbsoluteSize * 0.5
+			targetFrame.Position = UDim2.fromOffset(absCenter.X, absCenter.Y)
+			startFramePos = targetFrame.Position
+			movedDist = 0
+		end
+	end))
+
+	trackConn(UserInputService.InputChanged:Connect(function(input)
+		if State.Destroyed or not dragging then
+			return
+		end
+		if input == dragInput or (input.UserInputType == Enum.UserInputType.MouseMovement and dragInput.UserInputType == Enum.UserInputType.MouseButton1) then
+			local delta = input.Position - startMousePos
+			movedDist = delta.Magnitude
+			local nextPos = UDim2.fromOffset(startFramePos.X.Offset + delta.X, startFramePos.Y.Offset + delta.Y)
+			targetFrame.Position = clampPositionToViewport(targetFrame, nextPos)
+		end
+	end))
+
+	trackConn(UserInputService.InputEnded:Connect(function(input)
+		if input == dragInput or input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+			if dragging then
+				dragging = false
+				if onTapOnly and movedDist < 10 then
+					onTapOnly()
+				end
+			end
+		end
+	end))
+end
+
+local function setMinimized(minimized)
+	State.Minimized = minimized
+	if minimized then
+		safeTween(MainFrame, 0.16, { Size = UDim2.fromOffset(MainFrame.AbsoluteSize.X, 0) })
+		task.delay(Config.LowLagMode and 0.04 or 0.16, function()
+			if not State.Destroyed and State.Minimized then
+				MainFrame.Visible = false
+				FloatingPill.Visible = true
+				FloatingPill.Position = clampPositionToViewport(FloatingPill, FloatingPill.Position)
+			end
+		end)
+	else
+		FloatingPill.Visible = false
+		MainFrame.Visible = true
+		local cam = workspace.CurrentCamera
+		local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+		local targetSize
+		if State.EffectiveMode == "Mobile" then
+			local w = math.clamp(math.floor(vp.X * 0.9), 300, 480)
+			local h = math.clamp(math.floor(vp.Y * 0.74), 340, 520)
+			targetSize = UDim2.fromOffset(w, h)
+		else
+			local w = math.clamp(math.floor(vp.X * 0.55), 520, 640)
+			local h = math.clamp(math.floor(vp.Y * 0.72), 440, 560)
+			targetSize = UDim2.fromOffset(w, h)
+		end
+		MainFrame.Size = UDim2.fromOffset(targetSize.X.Offset, 0)
+		safeTween(MainFrame, 0.18, { Size = targetSize })
+		task.defer(function()
+			if not State.Destroyed then
+				MainFrame.Position = clampPositionToViewport(MainFrame, MainFrame.Position)
+			end
+		end)
+	end
+end
+
+makeDraggable(Header, MainFrame, nil)
+makeDraggable(FloatingPill, FloatingPill, function()
+	setMinimized(false)
+end)
+
+trackConn(MinimizeBtn.MouseButton1Click:Connect(function()
+	setMinimized(true)
+end))
+
+local function createToggleRow(parent, langKey, initialVal, onChanged, order)
+	local row = Instance.new("Frame")
+	row.Size = UDim2.new(1, 0, 0, 38)
+	row.LayoutOrder = order or 1
+	row.BorderSizePixel = 0
+	row.Parent = parent
+
+	local rc = Instance.new("UICorner")
+	rc.CornerRadius = UDim.new(0, 8)
+	rc.Parent = row
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, -68, 1, 0)
+	lbl.Position = UDim2.new(0, 12, 0, 0)
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 13
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextTruncate = Enum.TextTruncate.AtEnd
+	lbl.Parent = row
+
+	local switch = Instance.new("TextButton")
+	switch.Size = UDim2.new(0, 46, 0, 24)
+	switch.Position = UDim2.new(1, -56, 0.5, -12)
+	switch.Text = ""
+	switch.AutoButtonColor = false
+	switch.BorderSizePixel = 0
+	switch.Parent = row
+
+	local sc = Instance.new("UICorner")
+	sc.CornerRadius = UDim.new(1, 0)
+	sc.Parent = switch
+
+	local knob = Instance.new("Frame")
+	knob.Size = UDim2.fromOffset(18, 18)
+	knob.Position = initialVal and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9)
+	knob.BackgroundColor3 = Color3.new(1, 1, 1)
+	knob.BorderSizePixel = 0
+	knob.Parent = switch
+
+	local kc = Instance.new("UICorner")
+	kc.CornerRadius = UDim.new(1, 0)
+	kc.Parent = knob
+
+	local current = initialVal
+
+	local function refreshVisual(animate)
+		local t = getTheme()
+		local dur = animate and 0.15 or 0
+		safeTween(switch, dur, { BackgroundColor3 = current and t.Accent or t.Input })
+		safeTween(knob, dur, { Position = current and UDim2.new(1, -21, 0.5, -9) or UDim2.new(0, 3, 0.5, -9) })
+	end
+
+	local function setVal(v, silent)
+		current = v and true or false
+		refreshVisual(true)
+		if not silent and onChanged then
+			onChanged(current)
+		end
+	end
+
+	trackConn(switch.MouseButton1Click:Connect(function()
+		setVal(not current, false)
+	end))
+
+	registerLang(function()
+		lbl.Text = tr(langKey)
+	end)
+	registerTheme(function(t, animate)
+		local dur = animate and 0.25 or 0
+		safeTween(row, dur, { BackgroundColor3 = t.Card })
+		safeTween(lbl, dur, { TextColor3 = t.Text })
+		refreshVisual(animate)
+	end)
+
+	return row, setVal
+end
+
+local ChatToggleRow, setChatPostToggle = createToggleRow(ChatPage, "PostRobloxChat", Config.PostToRobloxChat, function(val)
+	Config.PostToRobloxChat = val
+end, 1)
+ChatToggleRow.Position = UDim2.new(0, 0, 0, 0)
+
+local ChatScroll = Instance.new("ScrollingFrame")
+ChatScroll.Name = "ChatScroll"
+ChatScroll.Size = UDim2.new(1, 0, 1, -104)
+ChatScroll.Position = UDim2.new(0, 0, 0, 44)
+ChatScroll.BorderSizePixel = 0
+ChatScroll.ScrollBarThickness = 4
+ChatScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+ChatScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+ChatScroll.Parent = ChatPage
+
+local ChatScrollCorner = Instance.new("UICorner")
+ChatScrollCorner.CornerRadius = UDim.new(0, 10)
+ChatScrollCorner.Parent = ChatScroll
+
+local ChatListLayout = Instance.new("UIListLayout")
+ChatListLayout.Padding = UDim.new(0, 8)
+ChatListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+ChatListLayout.Parent = ChatScroll
+
+local ChatScrollPad = Instance.new("UIPadding")
+ChatScrollPad.PaddingTop = UDim.new(0, 8)
+ChatScrollPad.PaddingBottom = UDim.new(0, 8)
+ChatScrollPad.PaddingLeft = UDim.new(0, 8)
+ChatScrollPad.PaddingRight = UDim.new(0, 8)
+ChatScrollPad.Parent = ChatScroll
+
+local ChatInputBar = Instance.new("Frame")
+ChatInputBar.Size = UDim2.new(1, 0, 0, 50)
+ChatInputBar.Position = UDim2.new(0, 0, 1, -52)
+ChatInputBar.BorderSizePixel = 0
+ChatInputBar.Parent = ChatPage
+
+local ChatInputCorner = Instance.new("UICorner")
+ChatInputCorner.CornerRadius = UDim.new(0, 10)
+ChatInputCorner.Parent = ChatInputBar
+
+local ChatBox = Instance.new("TextBox")
+ChatBox.Size = UDim2.new(1, -148, 1, -12)
+ChatBox.Position = UDim2.new(0, 8, 0, 6)
+ChatBox.Font = Enum.Font.Gotham
+ChatBox.TextSize = 13
+ChatBox.TextXAlignment = Enum.TextXAlignment.Left
+ChatBox.ClearTextOnFocus = false
+ChatBox.Text = ""
+ChatBox.BorderSizePixel = 0
+ChatBox.Parent = ChatInputBar
+
+local ChatBoxCorner = Instance.new("UICorner")
+ChatBoxCorner.CornerRadius = UDim.new(0, 8)
+ChatBoxCorner.Parent = ChatBox
+
+local ChatBoxPad = Instance.new("UIPadding")
+ChatBoxPad.PaddingLeft = UDim.new(0, 10)
+ChatBoxPad.PaddingRight = UDim.new(0, 10)
+ChatBoxPad.Parent = ChatBox
+
+local SendBtn = Instance.new("TextButton")
+SendBtn.Size = UDim2.new(0, 68, 1, -12)
+SendBtn.Position = UDim2.new(1, -134, 0, 6)
+SendBtn.Font = Enum.Font.GothamBold
+SendBtn.TextSize = 12
+SendBtn.AutoButtonColor = false
+SendBtn.BorderSizePixel = 0
+SendBtn.Parent = ChatInputBar
+
+local SendCorner = Instance.new("UICorner")
+SendCorner.CornerRadius = UDim.new(0, 8)
+SendCorner.Parent = SendBtn
+
+local ClearChatBtn = Instance.new("TextButton")
+ClearChatBtn.Size = UDim2.new(0, 56, 1, -12)
+ClearChatBtn.Position = UDim2.new(1, -62, 0, 6)
+ClearChatBtn.Font = Enum.Font.GothamSemibold
+ClearChatBtn.TextSize = 12
+ClearChatBtn.AutoButtonColor = false
+ClearChatBtn.BorderSizePixel = 0
+ClearChatBtn.Parent = ChatInputBar
+
+local ClearCorner = Instance.new("UICorner")
+ClearCorner.CornerRadius = UDim.new(0, 8)
+ClearCorner.Parent = ClearChatBtn
+
+registerLang(function()
+	ChatBox.PlaceholderText = tr("ChatPlaceholder")
+	SendBtn.Text = tr("Send")
+	ClearChatBtn.Text = tr("Clear")
+end)
+
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(ChatScroll, dur, { BackgroundColor3 = t.Secondary, ScrollBarImageColor3 = t.Accent })
+	safeTween(ChatInputBar, dur, { BackgroundColor3 = t.Secondary })
+	safeTween(ChatBox, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text, PlaceholderColor3 = t.Muted })
+	safeTween(SendBtn, dur, { BackgroundColor3 = t.Accent, TextColor3 = Color3.new(1, 1, 1) })
+	safeTween(ClearChatBtn, dur, { BackgroundColor3 = t.Card, TextColor3 = t.Text })
+end)
+
+local function enforceChatBubbleLimit()
+	local maxBubbles = Config.LowLagMode and 30 or 60
+	local children = {}
+	for _, ch in ChatScroll:GetChildren() do
+		if ch:IsA("Frame") then
+			table.insert(children, ch)
+		end
+	end
+	table.sort(children, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	while #children > maxBubbles do
+		local oldest = table.remove(children, 1)
+		if oldest then
+			oldest:Destroy()
+		end
+	end
+end
+
+local function addChatBubble(role, text, isError)
+	if State.Destroyed then
+		return
+	end
+	State.ChatBubbleCount += 1
+	local t = getTheme()
+	local bubble = Instance.new("Frame")
+	bubble.LayoutOrder = State.ChatBubbleCount
+	bubble.Size = UDim2.new(1, 0, 0, 0)
+	bubble.AutomaticSize = Enum.AutomaticSize.Y
+	bubble.BorderSizePixel = 0
+	bubble.BackgroundColor3 = isError and Color3.fromRGB(68, 26, 32) or (role == "user" and t.Card or t.Input)
+	bubble.Parent = ChatScroll
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 8)
+	bc.Parent = bubble
+
+	local bPad = Instance.new("UIPadding")
+	bPad.PaddingTop = UDim.new(0, 8)
+	bPad.PaddingBottom = UDim.new(0, 8)
+	bPad.PaddingLeft = UDim.new(0, 10)
+	bPad.PaddingRight = UDim.new(0, 10)
+	bPad.Parent = bubble
+
+	local bLayout = Instance.new("UIListLayout")
+	bLayout.Padding = UDim.new(0, 3)
+	bLayout.Parent = bubble
+
+	local roleName = role == "user" and tr("YouTag") or (role == "system" and tr("SystemTag") or Config.AiName)
+	local timeStr = os.date("%H:%M")
+
+	local metaLbl = Instance.new("TextLabel")
+	metaLbl.Size = UDim2.new(1, 0, 0, 14)
+	metaLbl.BackgroundTransparency = 1
+	metaLbl.Font = Enum.Font.GothamBold
+	metaLbl.TextSize = 11
+	metaLbl.TextXAlignment = Enum.TextXAlignment.Left
+	metaLbl.Text = roleName .. " • " .. timeStr
+	metaLbl.TextColor3 = isError and t.Danger or (role == "user" and t.Accent or t.Success)
+	metaLbl.Parent = bubble
+
+	local bodyLbl = Instance.new("TextLabel")
+	bodyLbl.Size = UDim2.new(1, 0, 0, 0)
+	bodyLbl.AutomaticSize = Enum.AutomaticSize.Y
+	bodyLbl.BackgroundTransparency = 1
+	bodyLbl.Font = Enum.Font.Gotham
+	bodyLbl.TextSize = 13
+	bodyLbl.TextWrapped = true
+	bodyLbl.TextXAlignment = Enum.TextXAlignment.Left
+	bodyLbl.TextYAlignment = Enum.TextYAlignment.Top
+	bodyLbl.Text = text
+	bodyLbl.TextColor3 = t.Text
+	bodyLbl.Parent = bubble
+
+	enforceChatBubbleLimit()
+	task.defer(function()
+		if not State.Destroyed and ChatScroll.Parent then
+			ChatScroll.CanvasPosition = Vector2.new(0, math.max(0, ChatScroll.AbsoluteCanvasSize.Y - ChatScroll.AbsoluteWindowSize.Y + 40))
+		end
+	end)
+end
+
+addChatBubble("system", tr("ChatWelcome"), false)
+
+local function sendChatPrompt()
+	if State.Destroyed or State.BusyChat then
+		return
+	end
+	local prompt = trimString(ChatBox.Text)
+	if prompt == "" then
+		return
+	end
+	ChatBox.Text = ""
+	addChatBubble("user", prompt, false)
+
+	local messagesToSend = {}
+	if Config.MemoryEnabled then
+		local depth = math.clamp(tonumber(Config.MemoryDepth) or 6, 1, 20) * 2
+		local startIdx = math.max(1, #State.MemoryHistory - depth + 1)
+		for i = startIdx, #State.MemoryHistory do
+			table.insert(messagesToSend, State.MemoryHistory[i])
+		end
+	end
+	table.insert(messagesToSend, { role = "user", content = prompt })
+
+	State.BusyChat = true
+	updateModeBadge(tr("Thinking"))
+
+	callAiApi(messagesToSend, function(ok, res)
+		if State.Destroyed then
+			return
+		end
+		State.BusyChat = false
+		updateModeBadge(tr("Ready"))
+		if ok then
+			addChatBubble("assistant", res, false)
+			if Config.MemoryEnabled then
+				table.insert(State.MemoryHistory, { role = "user", content = prompt })
+				table.insert(State.MemoryHistory, { role = "assistant", content = res })
+				while #State.MemoryHistory > 40 do
+					table.remove(State.MemoryHistory, 1)
+				end
+			end
+			if Config.PostToRobloxChat then
+				sendToRobloxChat(res)
+			end
+		else
+			addChatBubble("system", res, true)
+		end
+	end)
+end
+
+trackConn(SendBtn.MouseButton1Click:Connect(sendChatPrompt))
+trackConn(ChatBox.FocusLost:Connect(function(enterPressed)
+	if enterPressed then
+		sendChatPrompt()
+	end
+end))
+trackConn(ClearChatBtn.MouseButton1Click:Connect(function()
+	for _, ch in ChatScroll:GetChildren() do
+		if ch:IsA("Frame") then
+			ch:Destroy()
+		end
+	end
+	table.clear(State.MemoryHistory)
+	State.ChatBubbleCount = 0
+	addChatBubble("system", tr("ChatWelcome"), false)
+end))
+
+local GlobalLayout = Instance.new("UIListLayout")
+GlobalLayout.Padding = UDim.new(0, 8)
+GlobalLayout.SortOrder = Enum.SortOrder.LayoutOrder
+GlobalLayout.Parent = GlobalPage
+
+local GlobalHeaderCard = Instance.new("Frame")
+GlobalHeaderCard.Size = UDim2.new(1, 0, 0, 0)
+GlobalHeaderCard.AutomaticSize = Enum.AutomaticSize.Y
+GlobalHeaderCard.LayoutOrder = 1
+GlobalHeaderCard.BorderSizePixel = 0
+GlobalHeaderCard.Parent = GlobalPage
+
+local GlobalHC = Instance.new("UICorner")
+GlobalHC.CornerRadius = UDim.new(0, 10)
+GlobalHC.Parent = GlobalHeaderCard
+
+local GlobalHPad = Instance.new("UIPadding")
+GlobalHPad.PaddingTop = UDim.new(0, 10)
+GlobalHPad.PaddingBottom = UDim.new(0, 10)
+GlobalHPad.PaddingLeft = UDim.new(0, 10)
+GlobalHPad.PaddingRight = UDim.new(0, 10)
+GlobalHPad.Parent = GlobalHeaderCard
+
+local GlobalHLayout = Instance.new("UIListLayout")
+GlobalHLayout.Padding = UDim.new(0, 6)
+GlobalHLayout.SortOrder = Enum.SortOrder.LayoutOrder
+GlobalHLayout.Parent = GlobalHeaderCard
+
+local GlobalTitleLbl = Instance.new("TextLabel")
+GlobalTitleLbl.Size = UDim2.new(1, 0, 0, 20)
+GlobalTitleLbl.LayoutOrder = 1
+GlobalTitleLbl.BackgroundTransparency = 1
+GlobalTitleLbl.Font = Enum.Font.GothamBold
+GlobalTitleLbl.TextSize = 14
+GlobalTitleLbl.TextXAlignment = Enum.TextXAlignment.Left
+GlobalTitleLbl.Parent = GlobalHeaderCard
+
+local _, setGlobalModeToggle = createToggleRow(GlobalHeaderCard, "GlobalMode", Config.GlobalMode, function(v)
+	Config.GlobalMode = v
+end, 2)
+
+local _, setGlobalOutputToggle = createToggleRow(GlobalHeaderCard, "GlobalOutput", Config.GlobalChatOutput, function(v)
+	Config.GlobalChatOutput = v
+end, 3)
+
+local GlobalStatusLbl = Instance.new("TextLabel")
+GlobalStatusLbl.Size = UDim2.new(1, 0, 0, 18)
+GlobalStatusLbl.LayoutOrder = 4
+GlobalStatusLbl.BackgroundTransparency = 1
+GlobalStatusLbl.Font = Enum.Font.GothamMedium
+GlobalStatusLbl.TextSize = 12
+GlobalStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+GlobalStatusLbl.TextTruncate = Enum.TextTruncate.AtEnd
+GlobalStatusLbl.Parent = GlobalHeaderCard
+
+local GlobalTriggerLbl = Instance.new("TextLabel")
+GlobalTriggerLbl.Size = UDim2.new(1, 0, 0, 18)
+GlobalTriggerLbl.LayoutOrder = 5
+GlobalTriggerLbl.BackgroundTransparency = 1
+GlobalTriggerLbl.Font = Enum.Font.Gotham
+GlobalTriggerLbl.TextSize = 12
+GlobalTriggerLbl.TextXAlignment = Enum.TextXAlignment.Left
+GlobalTriggerLbl.TextTruncate = Enum.TextTruncate.AtEnd
+GlobalTriggerLbl.Parent = GlobalHeaderCard
+
+local GlobalLogHeader = Instance.new("TextLabel")
+GlobalLogHeader.Size = UDim2.new(1, 0, 0, 20)
+GlobalLogHeader.LayoutOrder = 2
+GlobalLogHeader.BackgroundTransparency = 1
+GlobalLogHeader.Font = Enum.Font.GothamBold
+GlobalLogHeader.TextSize = 13
+GlobalLogHeader.TextXAlignment = Enum.TextXAlignment.Left
+GlobalLogHeader.Parent = GlobalPage
+
+local GlobalLogScroll = Instance.new("ScrollingFrame")
+GlobalLogScroll.Size = UDim2.new(1, 0, 1, -206)
+GlobalLogScroll.LayoutOrder = 3
+GlobalLogScroll.BorderSizePixel = 0
+GlobalLogScroll.ScrollBarThickness = 4
+GlobalLogScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+GlobalLogScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+GlobalLogScroll.Parent = GlobalPage
+
+local GlobalLogCorner = Instance.new("UICorner")
+GlobalLogCorner.CornerRadius = UDim.new(0, 10)
+GlobalLogCorner.Parent = GlobalLogScroll
+
+local GlobalLogLayout = Instance.new("UIListLayout")
+GlobalLogLayout.Padding = UDim.new(0, 6)
+GlobalLogLayout.SortOrder = Enum.SortOrder.LayoutOrder
+GlobalLogLayout.Parent = GlobalLogScroll
+
+local GlobalLogPad = Instance.new("UIPadding")
+GlobalLogPad.PaddingTop = UDim.new(0, 8)
+GlobalLogPad.PaddingBottom = UDim.new(0, 8)
+GlobalLogPad.PaddingLeft = UDim.new(0, 8)
+GlobalLogPad.PaddingRight = UDim.new(0, 8)
+GlobalLogPad.Parent = GlobalLogScroll
+
+local lastGlobalSender = ""
+local lastGlobalMsg = ""
+
+local function refreshGlobalLabels()
+	GlobalTitleLbl.Text = tr("GlobalHeader")
+	GlobalLogHeader.Text = tr("GlobalLogHeader")
+	if not State.BusyGlobal then
+		GlobalStatusLbl.Text = tr("GlobalStatusIdle")
+	end
+	if lastGlobalSender == "" then
+		GlobalTriggerLbl.Text = tr("GlobalLastTrigger") .. " " .. tr("GlobalNone")
+	else
+		GlobalTriggerLbl.Text = tr("GlobalLastTrigger") .. " " .. lastGlobalSender .. " -> " .. lastGlobalMsg
+	end
+end
+
+registerLang(refreshGlobalLabels)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(GlobalHeaderCard, dur, { BackgroundColor3 = t.Secondary })
+	safeTween(GlobalTitleLbl, dur, { TextColor3 = t.Text })
+	safeTween(GlobalStatusLbl, dur, { TextColor3 = t.Accent })
+	safeTween(GlobalTriggerLbl, dur, { TextColor3 = t.Muted })
+	safeTween(GlobalLogHeader, dur, { TextColor3 = t.Text })
+	safeTween(GlobalLogScroll, dur, { BackgroundColor3 = t.Secondary, ScrollBarImageColor3 = t.Accent })
+end)
+
+local function addGlobalLog(senderName, promptText, replyText, isErr)
+	if State.Destroyed then
+		return
+	end
+	State.GlobalLogCount += 1
+	local t = getTheme()
+	local card = Instance.new("Frame")
+	card.LayoutOrder = State.GlobalLogCount
+	card.Size = UDim2.new(1, 0, 0, 0)
+	card.AutomaticSize = Enum.AutomaticSize.Y
+	card.BorderSizePixel = 0
+	card.BackgroundColor3 = isErr and Color3.fromRGB(68, 26, 32) or t.Card
+	card.Parent = GlobalLogScroll
+
+	local cc = Instance.new("UICorner")
+	cc.CornerRadius = UDim.new(0, 8)
+	cc.Parent = card
+
+	local cp = Instance.new("UIPadding")
+	cp.PaddingTop = UDim.new(0, 6)
+	cp.PaddingBottom = UDim.new(0, 6)
+	cp.PaddingLeft = UDim.new(0, 8)
+	cp.PaddingRight = UDim.new(0, 8)
+	cp.Parent = card
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, 0, 0, 0)
+	lbl.AutomaticSize = Enum.AutomaticSize.Y
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.Gotham
+	lbl.TextSize = 12
+	lbl.TextWrapped = true
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.TextColor3 = t.Text
+	lbl.Text = "[" .. os.date("%H:%M:%S") .. "] " .. senderName .. ": " .. promptText .. "\n-> " .. replyText
+	lbl.Parent = card
+
+	local maxLogs = Config.LowLagMode and 25 or 50
+	local items = {}
+	for _, ch in GlobalLogScroll:GetChildren() do
+		if ch:IsA("Frame") then
+			table.insert(items, ch)
+		end
+	end
+	table.sort(items, function(a, b)
+		return a.LayoutOrder < b.LayoutOrder
+	end)
+	while #items > maxLogs do
+		local old = table.remove(items, 1)
+		if old then
+			old:Destroy()
+		end
+	end
+end
+
+local function isMentioned(msgText, aiName)
+	local cleanAi = trimString(aiName):lower()
+	if cleanAi == "" then
+		return false
+	end
+	local lowerMsg = msgText:lower()
+	local escaped = cleanAi:gsub("([%(%)%.%%%+%-%*%?%[%]%^%$])", "%%%1")
+	if lowerMsg:find("%f[%w_]" .. escaped .. "%f[^%w_]") then
+		return true
+	end
+	if lowerMsg:find(escaped, 1, true) then
+		return true
+	end
+	return false
+end
+
+local function processIncomingChat(senderPlayer, rawMsg, messageId)
+	if State.Destroyed then
+		return
+	end
+	if not senderPlayer or typeof(rawMsg) ~= "string" then
+		return
+	end
+	local msgText = trimString(rawMsg)
+	if msgText == "" then
+		return
+	end
+
+	local msgLower = msgText:lower()
+	local prefixLower = trimString(Config.ResponsePrefix):lower()
+	if prefixLower ~= "" and msgLower:sub(1, #prefixLower) == prefixLower then
+		return
+	end
+	if State.RecentAiSent[msgLower] and (os.clock() - State.RecentAiSent[msgLower]) < 15 then
+		return
+	end
+
+	local dedupKey = messageId and ("id:" .. tostring(messageId)) or (tostring(senderPlayer.UserId) .. ":" .. msgLower)
+	local now = os.clock()
+	if State.ProcessedChat[dedupKey] and (now - State.ProcessedChat[dedupKey]) < 3 then
+		return
+	end
+	State.ProcessedChat[dedupKey] = now
+	for k, ts in State.ProcessedChat do
+		if now - ts > 12 then
+			State.ProcessedChat[k] = nil
+		end
+	end
+
+	if isUserBanned(senderPlayer) then
+		return
+	end
+
+	if not Config.GlobalMode and senderPlayer ~= LocalPlayer then
+		return
+	end
+
+	if not isMentioned(msgText, Config.AiName) then
+		return
+	end
+
+	local cooldown = math.max(0.5, tonumber(Config.ReplyCooldown) or 3)
+	if (now - State.LastGlobalTriggerTime) < cooldown then
+		GlobalStatusLbl.Text = tr("CooldownActive")
+		return
+	end
+	local lastUserTime = State.UserCooldowns[senderPlayer.UserId] or 0
+	if (now - lastUserTime) < cooldown then
+		GlobalStatusLbl.Text = tr("CooldownActive") .. " (" .. senderPlayer.Name .. ")"
+		return
+	end
+
+	State.LastGlobalTriggerTime = now
+	State.UserCooldowns[senderPlayer.UserId] = now
+	lastGlobalSender = senderPlayer.DisplayName .. " (@" .. senderPlayer.Name .. ")"
+	lastGlobalMsg = msgText
+	refreshGlobalLabels()
+
+	State.BusyGlobal = true
+	GlobalStatusLbl.Text = tr("Thinking")
+
+	local promptForAi = senderPlayer.DisplayName .. " (" .. senderPlayer.Name .. ") says: " .. msgText
+	callAiApi({ { role = "user", content = promptForAi } }, function(ok, res)
+		if State.Destroyed then
+			return
+		end
+		State.BusyGlobal = false
+		refreshGlobalLabels()
+		if ok then
+			addGlobalLog(senderPlayer.Name, msgText, res, false)
+			if Config.GlobalChatOutput then
+				sendToRobloxChat(res)
+			end
+		else
+			addGlobalLog(senderPlayer.Name, msgText, res, true)
+		end
+	end)
+end
+
+pcall(function()
+	trackConn(TextChatService.MessageReceived:Connect(function(textChatMessage)
+		if State.Destroyed or not textChatMessage then
+			return
+		end
+		local source = textChatMessage.TextSource
+		if not source then
+			return
+		end
+		local plr = Players:GetPlayerByUserId(source.UserId)
+		if plr then
+			processIncomingChat(plr, textChatMessage.Text, textChatMessage.MessageId)
+		end
+	end))
+end)
+
+local function hookPlayerChatted(plr)
+	trackConn(plr.Chatted:Connect(function(msg)
+		if TextChatService.ChatVersion ~= Enum.ChatVersion.TextChatService then
+			processIncomingChat(plr, msg, nil)
+		end
+	end))
+end
+
+for _, plr in Players:GetPlayers() do
+	hookPlayerChatted(plr)
+end
+trackConn(Players.PlayerAdded:Connect(hookPlayerChatted))
+
+local SettingsScroll = Instance.new("ScrollingFrame")
+SettingsScroll.Name = "SettingsScroll"
+SettingsScroll.Size = UDim2.fromScale(1, 1)
+SettingsScroll.BackgroundTransparency = 1
+SettingsScroll.BorderSizePixel = 0
+SettingsScroll.ScrollBarThickness = 4
+SettingsScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
+SettingsScroll.CanvasSize = UDim2.new(0, 0, 0, 0)
+SettingsScroll.Parent = SettingsPage
+
+local SettingsLayout = Instance.new("UIListLayout")
+SettingsLayout.Padding = UDim.new(0, 10)
+SettingsLayout.SortOrder = Enum.SortOrder.LayoutOrder
+SettingsLayout.Parent = SettingsScroll
+
+local SettingsPad = Instance.new("UIPadding")
+SettingsPad.PaddingTop = UDim.new(0, 2)
+SettingsPad.PaddingBottom = UDim.new(0, 14)
+SettingsPad.PaddingRight = UDim.new(0, 6)
+SettingsPad.Parent = SettingsScroll
+
+local function createSectionCard(langKey, order)
+	local card = Instance.new("Frame")
+	card.Size = UDim2.new(1, 0, 0, 0)
+	card.AutomaticSize = Enum.AutomaticSize.Y
+	card.LayoutOrder = order
+	card.BorderSizePixel = 0
+	card.Parent = SettingsScroll
+
+	local cc = Instance.new("UICorner")
+	cc.CornerRadius = UDim.new(0, 10)
+	cc.Parent = card
+
+	local cp = Instance.new("UIPadding")
+	cp.PaddingTop = UDim.new(0, 10)
+	cp.PaddingBottom = UDim.new(0, 10)
+	cp.PaddingLeft = UDim.new(0, 10)
+	cp.PaddingRight = UDim.new(0, 10)
+	cp.Parent = card
+
+	local cl = Instance.new("UIListLayout")
+	cl.Padding = UDim.new(0, 8)
+	cl.SortOrder = Enum.SortOrder.LayoutOrder
+	cl.Parent = card
+
+	local title = Instance.new("TextLabel")
+	title.Size = UDim2.new(1, 0, 0, 20)
+	title.LayoutOrder = 0
+	title.BackgroundTransparency = 1
+	title.Font = Enum.Font.GothamBold
+	title.TextSize = 14
+	title.TextXAlignment = Enum.TextXAlignment.Left
+	title.Parent = card
+
+	registerLang(function()
+		title.Text = tr(langKey)
+	end)
+	registerTheme(function(t, animate)
+		local dur = animate and 0.25 or 0
+		safeTween(card, dur, { BackgroundColor3 = t.Secondary })
+		safeTween(title, dur, { TextColor3 = t.Accent })
+	end)
+
+	return card
+end
+
+local function createLabeledInput(parent, langKey, placeholderKeyOrRaw, initialText, isMultiline, onChanged, order)
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, 0, 0, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = order
+	holder.Parent = parent
+
+	local hl = Instance.new("UIListLayout")
+	hl.Padding = UDim.new(0, 4)
+	hl.SortOrder = Enum.SortOrder.LayoutOrder
+	hl.Parent = holder
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, 0, 0, 16)
+	lbl.LayoutOrder = 1
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = holder
+
+	local box = Instance.new("TextBox")
+	box.Size = UDim2.new(1, 0, 0, isMultiline and 68 or 34)
+	box.LayoutOrder = 2
+	box.Font = Enum.Font.Gotham
+	box.TextSize = 12
+	box.TextXAlignment = Enum.TextXAlignment.Left
+	box.TextYAlignment = isMultiline and Enum.TextYAlignment.Top or Enum.TextYAlignment.Center
+	box.MultiLine = isMultiline
+	box.TextWrapped = isMultiline
+	box.ClearTextOnFocus = false
+	box.Text = initialText or ""
+	box.BorderSizePixel = 0
+	box.Parent = holder
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 8)
+	bc.Parent = box
+
+	local bp = Instance.new("UIPadding")
+	bp.PaddingLeft = UDim.new(0, 10)
+	bp.PaddingRight = UDim.new(0, 10)
+	bp.PaddingTop = UDim.new(0, isMultiline and 8 or 0)
+	bp.PaddingBottom = UDim.new(0, isMultiline and 8 or 0)
+	bp.Parent = box
+
+	trackConn(box.FocusLost:Connect(function()
+		if onChanged then
+			onChanged(box.Text)
+		end
+	end))
+	trackConn(box:GetPropertyChangedSignal("Text"):Connect(function()
+		if onChanged then
+			onChanged(box.Text)
+		end
+	end))
+
+	registerLang(function()
+		lbl.Text = tr(langKey)
+		if placeholderKeyOrRaw then
+			box.PlaceholderText = Locales.EN[placeholderKeyOrRaw] and tr(placeholderKeyOrRaw) or placeholderKeyOrRaw
+		end
+	end)
+	registerTheme(function(t, animate)
+		local dur = animate and 0.25 or 0
+		safeTween(lbl, dur, { TextColor3 = t.Muted })
+		safeTween(box, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text, PlaceholderColor3 = t.Muted })
+	end)
+
+	return box
+end
+
+local function createInlineDropdown(parent, langKey, getOptionsFn, getCurrentFn, onSelect, order)
+	local holder = Instance.new("Frame")
+	holder.Size = UDim2.new(1, 0, 0, 0)
+	holder.AutomaticSize = Enum.AutomaticSize.Y
+	holder.BackgroundTransparency = 1
+	holder.LayoutOrder = order
+	holder.Parent = parent
+
+	local hl = Instance.new("UIListLayout")
+	hl.Padding = UDim.new(0, 4)
+	hl.SortOrder = Enum.SortOrder.LayoutOrder
+	hl.Parent = holder
+
+	local lbl = Instance.new("TextLabel")
+	lbl.Size = UDim2.new(1, 0, 0, 16)
+	lbl.LayoutOrder = 1
+	lbl.BackgroundTransparency = 1
+	lbl.Font = Enum.Font.GothamMedium
+	lbl.TextSize = 12
+	lbl.TextXAlignment = Enum.TextXAlignment.Left
+	lbl.Parent = holder
+
+	local btn = Instance.new("TextButton")
+	btn.Size = UDim2.new(1, 0, 0, 34)
+	btn.LayoutOrder = 2
+	btn.Font = Enum.Font.GothamSemibold
+	btn.TextSize = 12
+	btn.TextXAlignment = Enum.TextXAlignment.Left
+	btn.AutoButtonColor = false
+	btn.BorderSizePixel = 0
+	btn.Parent = holder
+
+	local bc = Instance.new("UICorner")
+	bc.CornerRadius = UDim.new(0, 8)
+	bc.Parent = btn
+
+	local bp = Instance.new("UIPadding")
+	bp.PaddingLeft = UDim.new(0, 10)
+	bp.PaddingRight = UDim.new(0, 28)
+	bp.Parent = btn
+
+	local arrow = Instance.new("TextLabel")
+	arrow.Size = UDim2.new(0, 20, 1, 0)
+	arrow.Position = UDim2.new(1, 4, 0, 0)
+	arrow.BackgroundTransparency = 1
+	arrow.Font = Enum.Font.GothamBold
+	arrow.TextSize = 12
+	arrow.Text = "v"
+	arrow.Parent = btn
+
+	local listFrame = Instance.new("ScrollingFrame")
+	listFrame.Size = UDim2.new(1, 0, 0, 0)
+	listFrame.LayoutOrder = 3
+	listFrame.Visible = false
+	listFrame.BorderSizePixel = 0
+	listFrame.ScrollBarThickness = 4
+	listFrame.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	listFrame.CanvasSize = UDim2.new(0, 0, 0, 0)
+	listFrame.Parent = holder
+
+	local lc = Instance.new("UICorner")
+	lc.CornerRadius = UDim.new(0, 8)
+	lc.Parent = listFrame
+
+	local ll = Instance.new("UIListLayout")
+	ll.Padding = UDim.new(0, 4)
+	ll.Parent = listFrame
+
+	local lp = Instance.new("UIPadding")
+	lp.PaddingTop = UDim.new(0, 4)
+	lp.PaddingBottom = UDim.new(0, 4)
+	lp.PaddingLeft = UDim.new(0, 4)
+	lp.PaddingRight = UDim.new(0, 4)
+	lp.Parent = listFrame
+
+	local expanded = false
+
+	local function refreshHeader()
+		btn.Text = tostring(getCurrentFn())
+	end
+
+	local function rebuildOptions()
+		for _, ch in listFrame:GetChildren() do
+			if ch:IsA("TextButton") then
+				ch:Destroy()
+			end
+		end
+		local t = getTheme()
+		local opts = getOptionsFn()
+		for _, opt in opts do
+			local ob = Instance.new("TextButton")
+			ob.Size = UDim2.new(1, 0, 0, 30)
+			ob.Font = Enum.Font.Gotham
+			ob.TextSize = 12
+			ob.TextXAlignment = Enum.TextXAlignment.Left
+			ob.Text = tostring(opt)
+			ob.TextTruncate = Enum.TextTruncate.AtEnd
+			ob.AutoButtonColor = false
+			ob.BorderSizePixel = 0
+			ob.BackgroundColor3 = (opt == getCurrentFn()) and t.Accent or t.Card
+			ob.TextColor3 = (opt == getCurrentFn()) and Color3.new(1, 1, 1) or t.Text
+			ob.Parent = listFrame
+
+			local oc = Instance.new("UICorner")
+			oc.CornerRadius = UDim.new(0, 6)
+			oc.Parent = ob
+
+			local op = Instance.new("UIPadding")
+			op.PaddingLeft = UDim.new(0, 8)
+			op.Parent = ob
+
+			trackConn(ob.MouseButton1Click:Connect(function()
+				onSelect(opt)
+				expanded = false
+				listFrame.Visible = false
+				listFrame.Size = UDim2.new(1, 0, 0, 0)
+				arrow.Text = "v"
+				refreshHeader()
+			end))
+		end
+		local maxH = math.min(#opts * 34 + 8, 160)
+		listFrame.Size = UDim2.new(1, 0, 0, maxH)
+	end
+
+	trackConn(btn.MouseButton1Click:Connect(function()
+		expanded = not expanded
+		if expanded then
+			rebuildOptions()
+			listFrame.Visible = true
+			arrow.Text = "^"
+		else
+			listFrame.Visible = false
+			listFrame.Size = UDim2.new(1, 0, 0, 0)
+			arrow.Text = "v"
+		end
+	end))
+
+	registerLang(function()
+		lbl.Text = tr(langKey)
+	end)
+	registerTheme(function(t, animate)
+		local dur = animate and 0.25 or 0
+		safeTween(lbl, dur, { TextColor3 = t.Muted })
+		safeTween(btn, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text })
+		safeTween(arrow, dur, { TextColor3 = t.Muted })
+		safeTween(listFrame, dur, { BackgroundColor3 = t.Input, ScrollBarImageColor3 = t.Accent })
+	end)
+
+	refreshHeader()
+	return refreshHeader
+end
+
+local ApiCard = createSectionCard("SecApi", 1)
+local ApiKeyBox = createLabeledInput(ApiCard, "ApiKeyLabel", "ApiKeyPlaceholder", Config.ApiKey, false, function(v)
+	Config.ApiKey = trimString(v)
+end, 1)
+local refreshProviderDropdown = createInlineDropdown(ApiCard, "ProviderLabel", function()
+	return Providers
+end, function()
+	return Config.Provider
+end, function(v)
+	Config.Provider = v
+end, 2)
+local CustomUrlBox = createLabeledInput(ApiCard, "CustomUrlLabel", "CustomUrlPlaceholder", Config.CustomBaseUrl, false, function(v)
+	Config.CustomBaseUrl = trimString(v)
+end, 3)
+
+local ModelsCard = createSectionCard("SecModels", 2)
+local refreshModelDropdown = createInlineDropdown(ModelsCard, "ModelLabel", getAllModels, function()
+	return Config.SelectedModel
+end, function(v)
+	Config.SelectedModel = v
+end, 1)
+
+local CustomModelRow = Instance.new("Frame")
+CustomModelRow.Size = UDim2.new(1, 0, 0, 34)
+CustomModelRow.BackgroundTransparency = 1
+CustomModelRow.LayoutOrder = 2
+CustomModelRow.Parent = ModelsCard
+
+local CustomModelBox = Instance.new("TextBox")
+CustomModelBox.Size = UDim2.new(1, -44, 1, 0)
+CustomModelBox.Font = Enum.Font.Gotham
+CustomModelBox.TextSize = 12
+CustomModelBox.TextXAlignment = Enum.TextXAlignment.Left
+CustomModelBox.ClearTextOnFocus = false
+CustomModelBox.Text = ""
+CustomModelBox.BorderSizePixel = 0
+CustomModelBox.Parent = CustomModelRow
+
+local CustomModelCorner = Instance.new("UICorner")
+CustomModelCorner.CornerRadius = UDim.new(0, 8)
+CustomModelCorner.Parent = CustomModelBox
+
+local CustomModelPad = Instance.new("UIPadding")
+CustomModelPad.PaddingLeft = UDim.new(0, 10)
+CustomModelPad.Parent = CustomModelBox
+
+local CustomModelAddBtn = Instance.new("TextButton")
+CustomModelAddBtn.Size = UDim2.new(0, 36, 1, 0)
+CustomModelAddBtn.Position = UDim2.new(1, -36, 0, 0)
+CustomModelAddBtn.Font = Enum.Font.GothamBold
+CustomModelAddBtn.TextSize = 18
+CustomModelAddBtn.Text = "+"
+CustomModelAddBtn.AutoButtonColor = false
+CustomModelAddBtn.BorderSizePixel = 0
+CustomModelAddBtn.Parent = CustomModelRow
+
+local CustomModelAddCorner = Instance.new("UICorner")
+CustomModelAddCorner.CornerRadius = UDim.new(0, 8)
+CustomModelAddCorner.Parent = CustomModelAddBtn
+
+local ModelStatusLbl = Instance.new("TextLabel")
+ModelStatusLbl.Size = UDim2.new(1, 0, 0, 16)
+ModelStatusLbl.LayoutOrder = 3
+ModelStatusLbl.BackgroundTransparency = 1
+ModelStatusLbl.Font = Enum.Font.Gotham
+ModelStatusLbl.TextSize = 11
+ModelStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+ModelStatusLbl.Text = ""
+ModelStatusLbl.Visible = false
+ModelStatusLbl.Parent = ModelsCard
+
+trackConn(CustomModelAddBtn.MouseButton1Click:Connect(function()
+	local m = trimString(CustomModelBox.Text)
+	if m == "" then
+		return
+	end
+	local exists = false
+	for _, existing in getAllModels() do
+		if existing == m then
+			exists = true
+			break
+		end
+	end
+	if not exists then
+		table.insert(Config.CustomModels, m)
+	end
+	Config.SelectedModel = m
+	CustomModelBox.Text = ""
+	refreshModelDropdown()
+	ModelStatusLbl.Text = tr("ModelAdded") .. m
+	ModelStatusLbl.Visible = true
+end))
+
+registerLang(function()
+	CustomModelBox.PlaceholderText = tr("CustomModelPlaceholder")
+end)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(CustomModelBox, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text, PlaceholderColor3 = t.Muted })
+	safeTween(CustomModelAddBtn, dur, { BackgroundColor3 = t.Accent, TextColor3 = Color3.new(1, 1, 1) })
+	safeTween(ModelStatusLbl, dur, { TextColor3 = t.Success })
+end)
+
+local IdentityCard = createSectionCard("SecIdentity", 3)
+local AiNameBox = createLabeledInput(IdentityCard, "AiNameLabel", "Lunarium", Config.AiName, false, function(v)
+	local clean = trimString(v)
+	if clean ~= "" then
+		Config.AiName = clean
+	end
+end, 1)
+local SystemPromptBox = createLabeledInput(IdentityCard, "SystemPromptLabel", "", Config.SystemPrompt, true, function(v)
+	Config.SystemPrompt = v
+end, 2)
+local PrefixBox = createLabeledInput(IdentityCard, "PrefixLabel", "[Lunarium] ", Config.ResponsePrefix, false, function(v)
+	Config.ResponsePrefix = v
+end, 3)
+local MaxLenBox = createLabeledInput(IdentityCard, "MaxLenLabel", "220", tostring(Config.MaxReplyLength), false, function(v)
+	local num = tonumber(v)
+	if num then
+		Config.MaxReplyLength = math.clamp(math.floor(num), 40, 600)
+	end
+end, 4)
+local CooldownBox = createLabeledInput(IdentityCard, "CooldownLabel", "3", tostring(Config.ReplyCooldown), false, function(v)
+	local num = tonumber(v)
+	if num then
+		Config.ReplyCooldown = math.clamp(num, 0.5, 120)
+	end
+end, 5)
+local _, setMemoryToggle = createToggleRow(IdentityCard, "MemoryEnabledLabel", Config.MemoryEnabled, function(v)
+	Config.MemoryEnabled = v
+end, 6)
+local MemoryDepthBox = createLabeledInput(IdentityCard, "MemoryDepthLabel", "6", tostring(Config.MemoryDepth), false, function(v)
+	local num = tonumber(v)
+	if num then
+		Config.MemoryDepth = math.clamp(math.floor(num), 1, 20)
+	end
+end, 7)
+
+local BannedCard = createSectionCard("SecBanned", 4)
+
+local BanRow = Instance.new("Frame")
+BanRow.Size = UDim2.new(1, 0, 0, 34)
+BanRow.BackgroundTransparency = 1
+BanRow.LayoutOrder = 1
+BanRow.Parent = BannedCard
+
+local BanBox = Instance.new("TextBox")
+BanBox.Size = UDim2.new(1, -82, 1, 0)
+BanBox.Font = Enum.Font.Gotham
+BanBox.TextSize = 12
+BanBox.TextXAlignment = Enum.TextXAlignment.Left
+BanBox.ClearTextOnFocus = false
+BanBox.Text = ""
+BanBox.BorderSizePixel = 0
+BanBox.Parent = BanRow
+
+local BanBoxC = Instance.new("UICorner")
+BanBoxC.CornerRadius = UDim.new(0, 8)
+BanBoxC.Parent = BanBox
+
+local BanBoxP = Instance.new("UIPadding")
+BanBoxP.PaddingLeft = UDim.new(0, 10)
+BanBoxP.Parent = BanBox
+
+local BanBtn = Instance.new("TextButton")
+BanBtn.Size = UDim2.new(0, 74, 1, 0)
+BanBtn.Position = UDim2.new(1, -74, 0, 0)
+BanBtn.Font = Enum.Font.GothamBold
+BanBtn.TextSize = 12
+BanBtn.AutoButtonColor = false
+BanBtn.BorderSizePixel = 0
+BanBtn.Parent = BanRow
+
+local BanBtnC = Instance.new("UICorner")
+BanBtnC.CornerRadius = UDim.new(0, 8)
+BanBtnC.Parent = BanBtn
+
+local BannedListFrame = Instance.new("Frame")
+BannedListFrame.Size = UDim2.new(1, 0, 0, 0)
+BannedListFrame.AutomaticSize = Enum.AutomaticSize.Y
+BannedListFrame.BackgroundTransparency = 1
+BannedListFrame.LayoutOrder = 3
+BannedListFrame.Parent = BannedCard
+
+local BannedListLayout = Instance.new("UIListLayout")
+BannedListLayout.Padding = UDim.new(0, 4)
+BannedListLayout.Parent = BannedListFrame
+
+local function rebuildBannedList()
+	for _, ch in BannedListFrame:GetChildren() do
+		if ch:IsA("Frame") or ch:IsA("TextLabel") then
+			ch:Destroy()
+		end
+	end
+	local t = getTheme()
+	if #Config.BannedUsers == 0 then
+		local empty = Instance.new("TextLabel")
+		empty.Size = UDim2.new(1, 0, 0, 22)
+		empty.BackgroundTransparency = 1
+		empty.Font = Enum.Font.Gotham
+		empty.TextSize = 12
+		empty.TextXAlignment = Enum.TextXAlignment.Left
+		empty.Text = tr("NoBanned")
+		empty.TextColor3 = t.Muted
+		empty.Parent = BannedListFrame
+		return
+	end
+	for idx, uname in Config.BannedUsers do
+		local item = Instance.new("Frame")
+		item.Size = UDim2.new(1, 0, 0, 32)
+		item.BorderSizePixel = 0
+		item.BackgroundColor3 = t.Card
+		item.Parent = BannedListFrame
+
+		local ic = Instance.new("UICorner")
+		ic.CornerRadius = UDim.new(0, 6)
+		ic.Parent = item
+
+		local nl = Instance.new("TextLabel")
+		nl.Size = UDim2.new(1, -84, 1, 0)
+		nl.Position = UDim2.new(0, 10, 0, 0)
+		nl.BackgroundTransparency = 1
+		nl.Font = Enum.Font.GothamMedium
+		nl.TextSize = 12
+		nl.TextXAlignment = Enum.TextXAlignment.Left
+		nl.Text = uname
+		nl.TextColor3 = t.Text
+		nl.Parent = item
+
+		local ub = Instance.new("TextButton")
+		ub.Size = UDim2.new(0, 68, 0, 24)
+		ub.Position = UDim2.new(1, -74, 0.5, -12)
+		ub.Font = Enum.Font.GothamBold
+		ub.TextSize = 11
+		ub.Text = tr("Unban")
+		ub.BackgroundColor3 = t.Success
+		ub.TextColor3 = Color3.new(1, 1, 1)
+		ub.AutoButtonColor = false
+		ub.BorderSizePixel = 0
+		ub.Parent = item
+
+		local ubc = Instance.new("UICorner")
+		ubc.CornerRadius = UDim.new(0, 6)
+		ubc.Parent = ub
+
+		trackConn(ub.MouseButton1Click:Connect(function()
+			table.remove(Config.BannedUsers, idx)
+			rebuildBannedList()
+		end))
+	end
+end
+
+local function banUsername(targetName)
+	local clean = trimString(targetName)
+	if clean == "" then
+		return
+	end
+	local lower = clean:lower()
+	for _, existing in Config.BannedUsers do
+		if existing:lower() == lower then
+			return
+		end
+	end
+	table.insert(Config.BannedUsers, clean)
+	rebuildBannedList()
+end
+
+trackConn(BanBtn.MouseButton1Click:Connect(function()
+	banUsername(BanBox.Text)
+	BanBox.Text = ""
+end))
+
+createInlineDropdown(BannedCard, "QuickBanLabel", function()
+	local list = {}
+	for _, plr in Players:GetPlayers() do
+		if plr ~= LocalPlayer then
+			table.insert(list, plr.Name)
+		end
+	end
+	if #list == 0 then
+		table.insert(list, LocalPlayer.Name)
+	end
+	return list
+end, function()
+	return tr("QuickBanLabel")
+end, function(selectedName)
+	banUsername(selectedName)
+end, 2)
+
+registerLang(function()
+	BanBox.PlaceholderText = tr("BanPlaceholder")
+	BanBtn.Text = tr("Ban")
+	rebuildBannedList()
+end)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(BanBox, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text, PlaceholderColor3 = t.Muted })
+	safeTween(BanBtn, dur, { BackgroundColor3 = t.Danger, TextColor3 = Color3.new(1, 1, 1) })
+	rebuildBannedList()
+end)
+
+local DeviceCard = createSectionCard("SecDevice", 5)
+
+local DeviceSegFrame = Instance.new("Frame")
+DeviceSegFrame.Size = UDim2.new(1, 0, 0, 34)
+DeviceSegFrame.BackgroundTransparency = 1
+DeviceSegFrame.LayoutOrder = 1
+DeviceSegFrame.Parent = DeviceCard
+
+local DeviceSegLayout = Instance.new("UIListLayout")
+DeviceSegLayout.FillDirection = Enum.FillDirection.Horizontal
+DeviceSegLayout.Padding = UDim.new(0, 6)
+DeviceSegLayout.Parent = DeviceSegFrame
+
+local DeviceButtons = {}
+local function detectEffectiveDeviceMode()
+	if Config.DeviceMode == "Mobile" or Config.DeviceMode == "PC" then
+		return Config.DeviceMode
+	end
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	if UserInputService.TouchEnabled and (vp.X < 920 or vp.Y < 620 or not UserInputService.KeyboardEnabled) then
+		return "Mobile"
+	end
+	return "PC"
+end
+
+local function applyDeviceMode()
+	State.EffectiveMode = detectEffectiveDeviceMode()
+	local isMobile = (State.EffectiveMode == "Mobile")
+	local cam = workspace.CurrentCamera
+	local vp = cam and cam.ViewportSize or Vector2.new(1280, 720)
+	if not State.Minimized then
+		if isMobile then
+			local w = math.clamp(math.floor(vp.X * 0.9), 300, 480)
+			local h = math.clamp(math.floor(vp.Y * 0.74), 340, 520)
+			safeTween(MainFrame, 0.2, { Size = UDim2.fromOffset(w, h) })
+			MinimizeBtn.Size = UDim2.new(0, 40, 0, 34)
+			MinimizeBtn.Position = UDim2.new(1, -46, 0.5, -17)
+		else
+			local w = math.clamp(math.floor(vp.X * 0.55), 520, 640)
+			local h = math.clamp(math.floor(vp.Y * 0.72), 440, 560)
+			safeTween(MainFrame, 0.2, { Size = UDim2.fromOffset(w, h) })
+			MinimizeBtn.Size = UDim2.new(0, 34, 0, 30)
+			MinimizeBtn.Position = UDim2.new(1, -42, 0.5, -15)
+		end
+	end
+	local t = getTheme()
+	for modeKey, btn in DeviceButtons do
+		local active = (Config.DeviceMode == modeKey)
+		safeTween(btn, 0.15, {
+			BackgroundColor3 = active and t.Accent or t.Input,
+			TextColor3 = active and Color3.new(1, 1, 1) or t.Muted,
+		})
+	end
+	updateModeBadge(nil)
+end
+
+for idx, modeKey in { "Auto", "Mobile", "PC" } do
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(1 / 3, -4, 1, 0)
+	b.LayoutOrder = idx
+	b.Font = Enum.Font.GothamSemibold
+	b.TextSize = 12
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = DeviceSegFrame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = b
+
+	DeviceButtons[modeKey] = b
+
+	trackConn(b.MouseButton1Click:Connect(function()
+		Config.DeviceMode = modeKey
+		applyDeviceMode()
+	end))
+	registerLang(function()
+		b.Text = tr(modeKey)
+	end)
+end
+
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	for modeKey, btn in DeviceButtons do
+		local active = (Config.DeviceMode == modeKey)
+		safeTween(btn, dur, {
+			BackgroundColor3 = active and t.Accent or t.Input,
+			TextColor3 = active and Color3.new(1, 1, 1) or t.Muted,
+		})
+	end
+end)
+
+local _, setLowLagToggle = createToggleRow(DeviceCard, "LowLagMode", Config.LowLagMode, function(v)
+	Config.LowLagMode = v
+	enforceChatBubbleLimit()
+end, 2)
+
+local LangCard = createSectionCard("SecLanguage", 6)
+local LangSegFrame = Instance.new("Frame")
+LangSegFrame.Size = UDim2.new(1, 0, 0, 34)
+LangSegFrame.BackgroundTransparency = 1
+LangSegFrame.LayoutOrder = 1
+LangSegFrame.Parent = LangCard
+
+local LangSegLayout = Instance.new("UIListLayout")
+LangSegLayout.FillDirection = Enum.FillDirection.Horizontal
+LangSegLayout.Padding = UDim.new(0, 6)
+LangSegLayout.Parent = LangSegFrame
+
+local LangButtons = {}
+local function refreshLangButtons(animate)
+	local t = getTheme()
+	local dur = animate and 0.15 or 0
+	for code, btn in LangButtons do
+		local active = (Config.Language == code)
+		safeTween(btn, dur, {
+			BackgroundColor3 = active and t.Accent or t.Input,
+			TextColor3 = active and Color3.new(1, 1, 1) or t.Muted,
+		})
+	end
+end
+
+for idx, code in { "EN", "RU", "UZ", "DE" } do
+	local b = Instance.new("TextButton")
+	b.Size = UDim2.new(0.25, -5, 1, 0)
+	b.LayoutOrder = idx
+	b.Font = Enum.Font.GothamBold
+	b.TextSize = 12
+	b.Text = code
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = LangSegFrame
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = b
+
+	LangButtons[code] = b
+	trackConn(b.MouseButton1Click:Connect(function()
+		Config.Language = code
+		applyLanguage()
+		refreshLangButtons(true)
+	end))
+end
+registerTheme(function(_, animate)
+	refreshLangButtons(animate)
+end)
+
+local ThemeCard = createSectionCard("SecThemes", 7)
+local ThemeGrid = Instance.new("Frame")
+ThemeGrid.Size = UDim2.new(1, 0, 0, 0)
+ThemeGrid.AutomaticSize = Enum.AutomaticSize.Y
+ThemeGrid.BackgroundTransparency = 1
+ThemeGrid.LayoutOrder = 1
+ThemeGrid.Parent = ThemeCard
+
+local ThemeGridLayout = Instance.new("UIGridLayout")
+ThemeGridLayout.CellSize = UDim2.new(0.5, -4, 0, 34)
+ThemeGridLayout.CellPadding = UDim2.new(0, 6, 0, 6)
+ThemeGridLayout.Parent = ThemeGrid
+
+local ThemeButtons = {}
+local ThemeOrder = { "Lunarium Violet", "Midnight Obsidian", "Cyber Mint", "Solar Ember", "Frost Glass" }
+for _, tName in ThemeOrder do
+	local tData = Themes[tName]
+	local b = Instance.new("TextButton")
+	b.Font = Enum.Font.GothamSemibold
+	b.TextSize = 11
+	b.Text = tName
+	b.TextTruncate = Enum.TextTruncate.AtEnd
+	b.AutoButtonColor = false
+	b.BorderSizePixel = 0
+	b.Parent = ThemeGrid
+
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, 8)
+	c.Parent = b
+
+	local dot = Instance.new("Frame")
+	dot.Size = UDim2.fromOffset(10, 10)
+	dot.Position = UDim2.new(0, 8, 0.5, -5)
+	dot.BackgroundColor3 = tData.Accent
+	dot.BorderSizePixel = 0
+	dot.Parent = b
+
+	local dc = Instance.new("UICorner")
+	dc.CornerRadius = UDim.new(1, 0)
+	dc.Parent = dot
+
+	ThemeButtons[tName] = b
+	trackConn(b.MouseButton1Click:Connect(function()
+		Config.ThemeName = tName
+		applyTheme(true)
+	end))
+end
+
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	for tName, btn in ThemeButtons do
+		local active = (Config.ThemeName == tName)
+		safeTween(btn, dur, {
+			BackgroundColor3 = active and t.Accent or t.Input,
+			TextColor3 = active and Color3.new(1, 1, 1) or t.Text,
+		})
+	end
+end)
+
+local _, setAnimEffectsToggle = createToggleRow(ThemeCard, "AnimatedEffects", Config.AnimatedEffects, function(v)
+	Config.AnimatedEffects = v
+end, 2)
+
+local BgCard = createSectionCard("SecBg", 8)
+local BgUrlBox = Instance.new("TextBox")
+BgUrlBox.Size = UDim2.new(1, 0, 0, 34)
+BgUrlBox.LayoutOrder = 1
+BgUrlBox.Font = Enum.Font.Gotham
+BgUrlBox.TextSize = 12
+BgUrlBox.TextXAlignment = Enum.TextXAlignment.Left
+BgUrlBox.ClearTextOnFocus = false
+BgUrlBox.PlaceholderText = "link/url"
+BgUrlBox.Text = Config.CustomBgUrl
+BgUrlBox.BorderSizePixel = 0
+BgUrlBox.Parent = BgCard
+
+local BgUrlC = Instance.new("UICorner")
+BgUrlC.CornerRadius = UDim.new(0, 8)
+BgUrlC.Parent = BgUrlBox
+
+local BgUrlP = Instance.new("UIPadding")
+BgUrlP.PaddingLeft = UDim.new(0, 10)
+BgUrlP.PaddingRight = UDim.new(0, 10)
+BgUrlP.Parent = BgUrlBox
+
+local BgBtnRow = Instance.new("Frame")
+BgBtnRow.Size = UDim2.new(1, 0, 0, 34)
+BgBtnRow.BackgroundTransparency = 1
+BgBtnRow.LayoutOrder = 2
+BgBtnRow.Parent = BgCard
+
+local BgDownloadBtn = Instance.new("TextButton")
+BgDownloadBtn.Size = UDim2.new(0.68, -4, 1, 0)
+BgDownloadBtn.Font = Enum.Font.GothamBold
+BgDownloadBtn.TextSize = 12
+BgDownloadBtn.AutoButtonColor = false
+BgDownloadBtn.BorderSizePixel = 0
+BgDownloadBtn.Parent = BgBtnRow
+
+local BgDLC = Instance.new("UICorner")
+BgDLC.CornerRadius = UDim.new(0, 8)
+BgDLC.Parent = BgDownloadBtn
+
+local BgClearBtn = Instance.new("TextButton")
+BgClearBtn.Size = UDim2.new(0.32, 0, 1, 0)
+BgClearBtn.Position = UDim2.new(0.68, 4, 0, 0)
+BgClearBtn.Font = Enum.Font.GothamSemibold
+BgClearBtn.TextSize = 12
+BgClearBtn.AutoButtonColor = false
+BgClearBtn.BorderSizePixel = 0
+BgClearBtn.Parent = BgBtnRow
+
+local BgCLC = Instance.new("UICorner")
+BgCLC.CornerRadius = UDim.new(0, 8)
+BgCLC.Parent = BgClearBtn
+
+local BgStatusLbl = Instance.new("TextLabel")
+BgStatusLbl.Size = UDim2.new(1, 0, 0, 16)
+BgStatusLbl.LayoutOrder = 3
+BgStatusLbl.BackgroundTransparency = 1
+BgStatusLbl.Font = Enum.Font.Gotham
+BgStatusLbl.TextSize = 11
+BgStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+BgStatusLbl.Text = ""
+BgStatusLbl.Visible = false
+BgStatusLbl.Parent = BgCard
+
+local function applyCustomBgFromUrl(urlStr)
+	local clean = trimString(urlStr)
+	if not (clean:match("^https?://")) then
+		BgStatusLbl.Text = tr("ErrInvalidUrl")
+		BgStatusLbl.TextColor3 = getTheme().Danger
+		BgStatusLbl.Visible = true
+		return
+	end
+	Config.CustomBgUrl = clean
+	BgStatusLbl.Text = tr("BgDownloading")
+	BgStatusLbl.TextColor3 = getTheme().Accent
+	BgStatusLbl.Visible = true
+
+	local th = task.spawn(function()
+		local ok, status, body = performHttpRequest({
+			Url = clean,
+			Method = "GET",
+		})
+		if State.Destroyed then
+			return
+		end
+		if not ok or status < 200 or status >= 300 or typeof(body) ~= "string" or #body == 0 then
+			BgStatusLbl.Text = tr("ErrHttp") .. tostring(status)
+			BgStatusLbl.TextColor3 = getTheme().Danger
+			return
+		end
+		if typeof(writefile) == "function" and typeof(getcustomasset) == "function" then
+			local ext = ".png"
+			local lowerUrl = clean:lower()
+			if lowerUrl:find(".jpg", 1, true) or lowerUrl:find(".jpeg", 1, true) then
+				ext = ".jpg"
+			elseif lowerUrl:find(".webp", 1, true) then
+				ext = ".webp"
+			end
+			local filePath = BG_FILE_PREFIX .. ext
+			local wOk, wErr = pcall(writefile, filePath, body)
+			if not wOk then
+				BgStatusLbl.Text = tostring(wErr)
+				BgStatusLbl.TextColor3 = getTheme().Danger
+				return
+			end
+			local aOk, assetId = pcall(getcustomasset, filePath)
+			if aOk and assetId then
+				CustomBgImage.Image = assetId
+				CustomBgImage.Visible = true
+				BgStatusLbl.Text = tr("BgApplied")
+				BgStatusLbl.TextColor3 = getTheme().Success
+				return
+			end
+		end
+		BgStatusLbl.Text = tr("ErrNoFs")
+		BgStatusLbl.TextColor3 = getTheme().Danger
+	end)
+	trackThread(th)
+end
+
+trackConn(BgDownloadBtn.MouseButton1Click:Connect(function()
+	applyCustomBgFromUrl(BgUrlBox.Text)
+end))
+trackConn(BgClearBtn.MouseButton1Click:Connect(function()
+	Config.CustomBgUrl = ""
+	BgUrlBox.Text = ""
+	CustomBgImage.Image = ""
+	CustomBgImage.Visible = false
+	BgStatusLbl.Text = tr("BgCleared")
+	BgStatusLbl.TextColor3 = getTheme().Muted
+	BgStatusLbl.Visible = true
+end))
+
+registerLang(function()
+	BgDownloadBtn.Text = tr("Download")
+	BgClearBtn.Text = tr("ClearBg")
+end)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(BgUrlBox, dur, { BackgroundColor3 = t.Input, TextColor3 = t.Text, PlaceholderColor3 = t.Muted })
+	safeTween(BgDownloadBtn, dur, { BackgroundColor3 = t.Accent, TextColor3 = Color3.new(1, 1, 1) })
+	safeTween(BgClearBtn, dur, { BackgroundColor3 = t.Card, TextColor3 = t.Text })
+end)
+
+local ConfigCard = createSectionCard("SecConfig", 9)
+local ConfigBtnRow = Instance.new("Frame")
+ConfigBtnRow.Size = UDim2.new(1, 0, 0, 34)
+ConfigBtnRow.BackgroundTransparency = 1
+ConfigBtnRow.LayoutOrder = 1
+ConfigBtnRow.Parent = ConfigCard
+
+local SaveConfigBtn = Instance.new("TextButton")
+SaveConfigBtn.Size = UDim2.new(0.5, -4, 1, 0)
+SaveConfigBtn.Font = Enum.Font.GothamBold
+SaveConfigBtn.TextSize = 12
+SaveConfigBtn.AutoButtonColor = false
+SaveConfigBtn.BorderSizePixel = 0
+SaveConfigBtn.Parent = ConfigBtnRow
+
+local SaveC = Instance.new("UICorner")
+SaveC.CornerRadius = UDim.new(0, 8)
+SaveC.Parent = SaveConfigBtn
+
+local LoadConfigBtn = Instance.new("TextButton")
+LoadConfigBtn.Size = UDim2.new(0.5, -4, 1, 0)
+LoadConfigBtn.Position = UDim2.new(0.5, 4, 0, 0)
+LoadConfigBtn.Font = Enum.Font.GothamBold
+LoadConfigBtn.TextSize = 12
+LoadConfigBtn.AutoButtonColor = false
+LoadConfigBtn.BorderSizePixel = 0
+LoadConfigBtn.Parent = ConfigBtnRow
+
+local LoadC = Instance.new("UICorner")
+LoadC.CornerRadius = UDim.new(0, 8)
+LoadC.Parent = LoadConfigBtn
+
+local ConfigStatusLbl = Instance.new("TextLabel")
+ConfigStatusLbl.Size = UDim2.new(1, 0, 0, 16)
+ConfigStatusLbl.LayoutOrder = 2
+ConfigStatusLbl.BackgroundTransparency = 1
+ConfigStatusLbl.Font = Enum.Font.Gotham
+ConfigStatusLbl.TextSize = 11
+ConfigStatusLbl.TextXAlignment = Enum.TextXAlignment.Left
+ConfigStatusLbl.Text = ""
+ConfigStatusLbl.Visible = false
+ConfigStatusLbl.Parent = ConfigCard
+
+local function saveConfigToFile()
+	if typeof(writefile) ~= "function" then
+		ConfigStatusLbl.Text = tr("ErrNoFs")
+		ConfigStatusLbl.TextColor3 = getTheme().Danger
+		ConfigStatusLbl.Visible = true
+		return
+	end
+	local ok, err = pcall(function()
+		writefile(CONFIG_FILE, HttpService:JSONEncode(Config))
+	end)
+	if ok then
+		ConfigStatusLbl.Text = tr("ConfigSaved")
+		ConfigStatusLbl.TextColor3 = getTheme().Success
+	else
+		ConfigStatusLbl.Text = tostring(err)
+		ConfigStatusLbl.TextColor3 = getTheme().Danger
+	end
+	ConfigStatusLbl.Visible = true
+end
+
+local function loadConfigFromFile(silentMissing)
+	if typeof(isfile) ~= "function" or typeof(readfile) ~= "function" then
+		if not silentMissing then
+			ConfigStatusLbl.Text = tr("ErrNoFs")
+			ConfigStatusLbl.TextColor3 = getTheme().Danger
+			ConfigStatusLbl.Visible = true
+		end
+		return
+	end
+	local existsOk, exists = pcall(isfile, CONFIG_FILE)
+	if not existsOk or not exists then
+		if not silentMissing then
+			ConfigStatusLbl.Text = tr("ConfigMissing")
+			ConfigStatusLbl.TextColor3 = getTheme().Warning
+			ConfigStatusLbl.Visible = true
+		end
+		return
+	end
+	local ok, decoded = pcall(function()
+		return HttpService:JSONDecode(readfile(CONFIG_FILE))
+	end)
+	if ok and typeof(decoded) == "table" then
+		for k, v in decoded do
+			if Config[k] ~= nil then
+				Config[k] = v
+			end
+		end
+		ApiKeyBox.Text = Config.ApiKey
+		CustomUrlBox.Text = Config.CustomBaseUrl
+		AiNameBox.Text = Config.AiName
+		SystemPromptBox.Text = Config.SystemPrompt
+		PrefixBox.Text = Config.ResponsePrefix
+		MaxLenBox.Text = tostring(Config.MaxReplyLength)
+		CooldownBox.Text = tostring(Config.ReplyCooldown)
+		MemoryDepthBox.Text = tostring(Config.MemoryDepth)
+		BgUrlBox.Text = Config.CustomBgUrl
+		setChatPostToggle(Config.PostToRobloxChat, true)
+		setGlobalModeToggle(Config.GlobalMode, true)
+		setGlobalOutputToggle(Config.GlobalChatOutput, true)
+		setMemoryToggle(Config.MemoryEnabled, true)
+		setLowLagToggle(Config.LowLagMode, true)
+		setAnimEffectsToggle(Config.AnimatedEffects, true)
+		refreshProviderDropdown()
+		refreshModelDropdown()
+		rebuildBannedList()
+		applyTheme(true)
+		applyLanguage()
+		refreshLangButtons(true)
+		applyDeviceMode()
+		if trimString(Config.CustomBgUrl) ~= "" then
+			applyCustomBgFromUrl(Config.CustomBgUrl)
+		end
+		if not silentMissing then
+			ConfigStatusLbl.Text = tr("ConfigLoaded")
+			ConfigStatusLbl.TextColor3 = getTheme().Success
+			ConfigStatusLbl.Visible = true
+		end
+	end
+end
+
+trackConn(SaveConfigBtn.MouseButton1Click:Connect(saveConfigToFile))
+trackConn(LoadConfigBtn.MouseButton1Click:Connect(function()
+	loadConfigFromFile(false)
+end))
+
+registerLang(function()
+	SaveConfigBtn.Text = tr("SaveConfig")
+	LoadConfigBtn.Text = tr("LoadConfig")
+end)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(SaveConfigBtn, dur, { BackgroundColor3 = t.Accent, TextColor3 = Color3.new(1, 1, 1) })
+	safeTween(LoadConfigBtn, dur, { BackgroundColor3 = t.Card, TextColor3 = t.Text })
+end)
+
+local DeleteScriptBtn = Instance.new("TextButton")
+DeleteScriptBtn.Name = "DeleteScriptBtn"
+DeleteScriptBtn.Size = UDim2.new(1, 0, 0, 42)
+DeleteScriptBtn.LayoutOrder = 9999
+DeleteScriptBtn.Font = Enum.Font.GothamBold
+DeleteScriptBtn.TextSize = 14
+DeleteScriptBtn.AutoButtonColor = false
+DeleteScriptBtn.BorderSizePixel = 0
+DeleteScriptBtn.Parent = SettingsScroll
+
+local DeleteBtnCorner = Instance.new("UICorner")
+DeleteBtnCorner.CornerRadius = UDim.new(0, 10)
+DeleteBtnCorner.Parent = DeleteScriptBtn
+
+trackConn(DeleteScriptBtn.MouseButton1Click:Connect(cleanupAll))
+
+registerLang(function()
+	DeleteScriptBtn.Text = tr("DeleteScript")
+end)
+registerTheme(function(t, animate)
+	local dur = animate and 0.25 or 0
+	safeTween(DeleteScriptBtn, dur, { BackgroundColor3 = t.Danger, TextColor3 = Color3.new(1, 1, 1) })
+end)
+
+trackConn(UserInputService.InputBegan:Connect(function(input, gameProcessed)
+	if State.Destroyed or gameProcessed then
+		return
+	end
+	if UserInputService:GetFocusedTextBox() ~= nil then
+		return
+	end
+	if State.EffectiveMode == "PC" and input.KeyCode == Enum.KeyCode.RightShift then
+		setMinimized(not State.Minimized)
+	end
+end))
+
+local lastAnimTick = 0
+local animAngle = 45
+trackConn(RunService.Heartbeat:Connect(function()
+	if State.Destroyed then
+		return
+	end
+	if Config.LowLagMode or not Config.AnimatedEffects or State.Minimized then
+		return
+	end
+	local now = os.clock()
+	if now - lastAnimTick < 0.08 then
+		return
+	end
+	lastAnimTick = now
+	animAngle = (animAngle + 2) % 360
+	MainBgGradient.Rotation = animAngle
+end))
+
+local function hookViewportResize()
+	local cam = workspace.CurrentCamera
+	if cam then
+		trackConn(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+			if State.Destroyed then
+				return
+			end
+			if Config.DeviceMode == "Auto" then
+				applyDeviceMode()
+			end
+			MainFrame.Position = clampPositionToViewport(MainFrame, MainFrame.Position)
+			FloatingPill.Position = clampPositionToViewport(FloatingPill, FloatingPill.Position)
+		end))
+	end
+end
+hookViewportResize()
+
+applyTheme(false)
+applyLanguage()
+refreshLangButtons(false)
+switchTab("Chat")
+applyDeviceMode()
+loadConfigFromFile(true)
